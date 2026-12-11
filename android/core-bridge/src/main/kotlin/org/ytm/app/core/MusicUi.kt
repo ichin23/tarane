@@ -186,6 +186,7 @@ interface SongActions {
     fun removeDownload(track: Track) {}
     fun addToPlaylist(track: Track)
     fun removeFromPlaylist(track: Track, playlistId: String, setId: String)
+    fun shareStory(track: Track) {}
 }
 
 val LocalDownloadedSongs = staticCompositionLocalOf<Set<String>> { emptySet() }
@@ -232,6 +233,7 @@ private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = 
             track.album?.id?.let { album ->
                 DropdownMenuItem(text = { Text("Go to album") }, onClick = { open = false; openTarget(Target.Album(album)) })
             }
+            DropdownMenuItem(text = { Text("Share to Story") }, onClick = { open = false; actions.shareStory(track) })
             DropdownMenuItem(text = { Text("Share") }, onClick = { open = false; share(context, track.title, Links.song(track.id)) })
             if (playlistId != null && setId != null) {
                 DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = {

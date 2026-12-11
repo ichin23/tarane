@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import org.ytm.app.core.LocalGlass
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CloseFullscreen
@@ -425,6 +426,8 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         onClick = { options = false; sleepPicker = true })
                     DropdownMenuItem(text = { Text(if (nerd) "Hide stats for nerds" else "Stats for nerds") },
                         leadingIcon = { Icon(Icons.Filled.Info, null) }, onClick = { options = false; nerd = !nerd })
+                    DropdownMenuItem(text = { Text("Share to Story") }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
+                        onClick = { options = false; model.shareCurrentStory() })
                     DropdownMenuItem(text = { Text("Share song") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
                         onClick = { options = false; share(context, song.mediaMetadata.title?.toString().orEmpty(), Links.song(id)) })
                     val extras = song.mediaMetadata.extras
@@ -544,7 +547,13 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                 }
                 // Between lyrics and the queue the cover stays put and only the content swaps.
                 Crossfade(panelKind, Modifier.weight(1f).fillMaxWidth().fadeEdges().nestedScroll(lyricsScroll), tween(Motion.STANDARD), label = "panel") { shown ->
-                    if (shown == PlayerMode.LYRICS) LyricsContent(id, response, position, song.mediaMetadata.title?.toString().orEmpty() + " · " + song.mediaMetadata.artist?.toString().orEmpty(), playing = state.playing, togglePlay = model::toggle) {
+                    if (shown == PlayerMode.LYRICS) LyricsContent(
+                        id, response, position,
+                        song.mediaMetadata.title?.toString().orEmpty() + " · " + song.mediaMetadata.artist?.toString().orEmpty(),
+                        playing = state.playing,
+                        togglePlay = model::toggle,
+                        onShareStory = { line -> model.shareCurrentStory(initialLyricLine = line) },
+                    ) {
                         position = it
                         model.seek(it)
                     } else InlineQueue(model, state)
@@ -656,7 +665,13 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                 }
                 val response by model.lyrics.collectAsStateWithLifecycle()
                 Box(Modifier.weight(1f).fadeEdges()) {
-                    LyricsContent(id, response, position, song.mediaMetadata.title?.toString().orEmpty() + " · " + song.mediaMetadata.artist?.toString().orEmpty(), playing = state.playing, togglePlay = model::toggle) {
+                    LyricsContent(
+                        id, response, position,
+                        song.mediaMetadata.title?.toString().orEmpty() + " · " + song.mediaMetadata.artist?.toString().orEmpty(),
+                        playing = state.playing,
+                        togglePlay = model::toggle,
+                        onShareStory = { line -> model.shareCurrentStory(initialLyricLine = line) },
+                    ) {
                         position = it
                         model.seek(it)
                     }

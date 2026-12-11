@@ -189,10 +189,12 @@ private fun App(
 ) {
     val model: PlayerModel = viewModel()
     val jamSheet by model.jamSheet.collectAsStateWithLifecycle()
+    val storyRequest by model.story.collectAsStateWithLifecycle()
     LaunchedEffect(invitation) {
         invitation?.let { model.showJam(it); consumed() }
     }
     jamSheet?.let { JamSheet(model, it) }
+    storyRequest?.let { req -> StoryShareSheet(req, onMessage = model::emitMessage, close = model::closeStory) }
     val appContext = LocalContext.current
     // Opening Tarane, or coming back to it, looks for an update when the last answer is a few hours old.
     LifecycleEventEffect(Lifecycle.Event.ON_START) { org.ytm.app.update.Updater.checkIfDue(appContext) }

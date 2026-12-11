@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,7 +44,12 @@ internal data class HeldWord(val word: LyricWord, val line: String)
  * keep the song paused while it's open and play it again when it closes.
  */
 @Composable
-internal fun WordMeaningBox(held: HeldWord, shareLine: () -> Unit, close: () -> Unit) {
+internal fun WordMeaningBox(
+    held: HeldWord,
+    shareLine: () -> Unit,
+    shareStory: (() -> Unit)? = null,
+    close: () -> Unit,
+) {
     val glass = LocalGlass.current
     var result by remember(held) { mutableStateOf<WordLookupResult?>(null) }
     LaunchedEffect(held) { result = WordLookup.lookUp(held.word) }
@@ -77,6 +83,10 @@ internal fun WordMeaningBox(held: HeldWord, shareLine: () -> Unit, close: () -> 
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Wiktionary, via Free Dictionary API", style = MaterialTheme.typography.labelSmall,
                     color = glass.inkFaint, modifier = Modifier.weight(1f))
+                if (shareStory != null) TextButton(onClick = { close(); shareStory() }) {
+                    Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp))
+                    Text("Story", Modifier.padding(start = 4.dp))
+                }
                 TextButton(onClick = shareLine) {
                     Icon(Icons.Filled.Share, null, Modifier.size(16.dp))
                     Text("Share line", Modifier.padding(start = 6.dp))

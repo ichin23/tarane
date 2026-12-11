@@ -45,6 +45,7 @@ internal fun LyricsContent(
     playing: Boolean = false,
     /** Plays or pauses: holding a word pauses the song while its meaning shows. */
     togglePlay: () -> Unit = {},
+    onShareStory: ((String) -> Unit)? = null,
     seek: (Long) -> Unit,
 ) {
     val state = response?.takeIf { it.first == videoId }?.second ?: LoadState.Loading
@@ -54,14 +55,22 @@ internal fun LyricsContent(
         is LoadState.Ready -> {
             val lyrics = state.value
             if (lyrics == null) MessageRow("No lyrics for this song.")
-            else key(videoId) { LyricsLines(lyrics, position, song, playing, togglePlay, seek) }
+            else key(videoId) { LyricsLines(lyrics, position, song, playing, togglePlay, onShareStory, seek) }
         }
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun LyricsLines(lyrics: Lyrics, position: Long, song: String, playing: Boolean, togglePlay: () -> Unit, seek: (Long) -> Unit) {
+private fun LyricsLines(
+    lyrics: Lyrics,
+    position: Long,
+    song: String,
+    playing: Boolean,
+    togglePlay: () -> Unit,
+    onShareStory: ((String) -> Unit)?,
+    seek: (Long) -> Unit,
+) {
     val glass = LocalGlass.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val list = rememberLazyListState()
@@ -84,7 +93,14 @@ private fun LyricsLines(lyrics: Lyrics, position: Long, song: String, playing: B
         if (resumeOnClose && !nowPlaying) togglePlay()
         resumeOnClose = false
     }
-    held?.let { shown -> WordMeaningBox(shown, shareLine = { shareLine(shown.line) }, close = ::closeMeaning) }
+    held?.let { shown ->
+        WordMeaningBox(
+            shown,
+            shareLine = { shareLine(shown.line) },
+            shareStory = onShareStory?.let { share -> { share(shown.line) } },
+            close = ::closeMeaning,
+        )
+    }
     val linePad = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
     // Between the player's position updates (a few a second), time runs on by the frame, so a
     // word fills smoothly; each update sets it right again.
@@ -147,7 +163,8 @@ private fun LyricsLines(lyrics: Lyrics, position: Long, song: String, playing: B
                                     if (inText.x > it.getLineRight(row) + linePad) null
                                     else lyricWordAt(entry.text, it.getOffsetForPosition(inText))
                                 }
-                                if (word != null) hold(word, entry.text) else shareLine(entry.text)
+                                if (word != null) hold(word, entry.text)
+                                else onShareStory?.invoke(entry.text) ?: shareLine(entry.text)
                             },
                         )
                     }
