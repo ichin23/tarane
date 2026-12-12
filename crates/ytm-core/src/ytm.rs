@@ -816,6 +816,7 @@ fn parse_album(v: &Value, id: &str) -> Option<(Collection, Vec<usize>)> {
         id: id.to_owned(),
         is_album: true,
         save_id,
+        saved_in_library: None,
         title,
         subtitle,
         artists,
@@ -902,6 +903,7 @@ fn parse_library_songs(v: &Value) -> (Collection, Option<String>) {
         id: LIBRARY_SONGS.to_owned(),
         is_album: false,
         save_id: None,
+        saved_in_library: None,
         title: String::new(),
         subtitle: String::new(),
         artists: Vec::new(),
@@ -945,8 +947,7 @@ fn parse_playlist(v: &Value, id: &str) -> Option<(Collection, Option<String>, Op
     let thumb = if thumb["musicThumbnailRenderer"].is_null() { &thumb["croppedSquareThumbnailRenderer"] } else { &thumb["musicThumbnailRenderer"] };
     let owned = owned(two);
     // Curated playlists can offer Save to library even when their ID doesn't start with PL.
-    let offers_save = arr(&h["buttons"]).iter().any(|button| {
-        let toggle = &button["toggleButtonRenderer"];
+    let bookmark = arr(&h["buttons"]).iter().map(|button| &button["toggleButtonRenderer"]).find(|toggle| {
         toggle["defaultIcon"]["iconType"].as_str() == Some("BOOKMARK_BORDER")
             && toggle["toggledIcon"]["iconType"].as_str() == Some("BOOKMARK")
             && toggle["isDisabled"].as_bool() != Some(true)
@@ -955,7 +956,8 @@ fn parse_playlist(v: &Value, id: &str) -> Option<(Collection, Option<String>, Op
         Collection {
             id: id.to_owned(),
             is_album: false,
-            save_id: (!owned && id != "LM" && (id.starts_with("PL") || offers_save)).then(|| id.to_owned()),
+            save_id: (!owned && id != "LM" && (id.starts_with("PL") || bookmark.is_some())).then(|| id.to_owned()),
+            saved_in_library: bookmark.and_then(|button| button["isToggled"].as_bool()),
             title: text(&h["title"])?,
             subtitle: sub.join(" • "),
             count,
@@ -1751,6 +1753,7 @@ fn parse_upload_album(v: &Value, id: &str) -> Option<(Collection, Option<String>
         is_album: true,
         // Not one to save to the library: it's in your uploads.
         save_id: None,
+        saved_in_library: None,
         title,
         subtitle,
         artists,
@@ -3614,15 +3617,21 @@ mod tests {
         let curated_id = "RDCLAK5uy_lybO8CB10PBFfpr2ibdU5avSY0ZyUgRDw";
         assert!(parse_playlist(&v, curated_id).unwrap().0.save_id.is_none());
         let mut curated = v;
+        let buttons = "/contents/twoColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicResponsiveHeaderRenderer/buttons";
         curated["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
             ["sectionListRenderer"]["contents"][0]["musicResponsiveHeaderRenderer"]["buttons"] = json!([
                 {"toggleButtonRenderer": {
                     "defaultIcon": {"iconType": "BOOKMARK_BORDER"},
                     "toggledIcon": {"iconType": "BOOKMARK"},
-                    "isDisabled": false
+                    "isDisabled": false,
+                    "isToggled": false
                 }}
             ]);
-        assert_eq!(parse_playlist(&curated, curated_id).unwrap().0.save_id.as_deref(), Some(curated_id));
+        let parsed = parse_playlist(&curated, curated_id).unwrap().0;
+        assert_eq!(parsed.save_id.as_deref(), Some(curated_id));
+        assert_eq!(parsed.saved_in_library, Some(false));
+        curated.pointer_mut(buttons).unwrap()[0]["toggleButtonRenderer"]["isToggled"] = true.into();
+        assert_eq!(parse_playlist(&curated, curated_id).unwrap().0.saved_in_library, Some(true));
         assert!(parse_playlist(&curated, "LM").unwrap().0.save_id.is_none());
     }
 

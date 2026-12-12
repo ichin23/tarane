@@ -244,6 +244,8 @@ pub struct Collection {
     pub is_album: bool,
     /// Album's playlist ID for saving it to the account library.
     pub save_id: Option<String>,
+    /// Whether the signed-in account has bookmarked this playlist, when the header exposes it.
+    pub saved_in_library: Option<bool>,
     pub title: String,
     pub subtitle: String,
     /// Album artists / playlist owner named in the subtitle, clickable.
