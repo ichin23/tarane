@@ -351,6 +351,11 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
         return@NowPlayingTheme
     }
     val id = song.mediaId.substringBefore('/')
+    val showingWords = covering && (mode != PlayerMode.QUEUE || fullLyrics || cardLine != null)
+    DisposableEffect(model, showingWords) {
+        model.showLyrics(showingWords)
+        onDispose { model.showLyrics(false) }
+    }
     val revision by model.accountRevision.collectAsStateWithLifecycle()
     var liked by remember(id, revision) { mutableStateOf(false) }
     var saving by remember(id, revision) { mutableStateOf(false) }

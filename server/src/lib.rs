@@ -64,6 +64,8 @@ struct Meta {
     /// Guests may not add songs (they may by default).
     #[serde(default)]
     no_queue: bool,
+    #[serde(default)]
+    queue_limit: Option<u32>,
     /// Join counter, so "earliest joined" is unambiguous.
     seq: u32,
     #[serde(default)]
@@ -165,7 +167,7 @@ impl DurableObject for Room {
             .collect();
         send(&ws, &json!({
             "t": "welcome", "you": me.id, "host": meta.host, "control": meta.control, "queue": !meta.no_queue,
-            "members": list, "now": now as u64,
+            "members": list, "now": now as u64, "queue_limit": meta.queue_limit.unwrap_or(5),
             "state": stored(storage.get("state").await?),
             "tick": stored(storage.get("tick").await?),
             "features": FEATURES, "votes": tallies,
@@ -247,8 +249,11 @@ impl DurableObject for Room {
                 if let Some(queue) = m.get("queue").and_then(Value::as_bool) {
                     meta.no_queue = !queue;
                 }
+                if let Some(limit) = m.get("queue_limit").and_then(Value::as_u64).filter(|v| (1..=10).contains(v)) {
+                    meta.queue_limit = Some(limit as u32);
+                }
                 storage.put("meta", &meta).await?;
-                self.broadcast(&json!({ "t": "control", "on": on, "queue": !meta.no_queue }), None);
+                self.broadcast(&json!({ "t": "control", "on": on, "queue": !meta.no_queue, "queue_limit": meta.queue_limit.unwrap_or(5) }), None);
             }
             "end" => {
                 storage.delete_alarm().await?;

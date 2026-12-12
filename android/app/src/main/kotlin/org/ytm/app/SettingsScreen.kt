@@ -190,6 +190,13 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                 }
             }
             DriveSyncSettings(music)
+            SettingsBackup(music.settings)
+            val hiddenHome by music.homeLayout.hidden.collectAsStateWithLifecycle()
+            if (hiddenHome.isNotEmpty()) SettingsGroup("Hidden Home sections") {
+                hiddenHome.sorted().forEach { section ->
+                    SettingAction(section, "Show on Home") { music.homeLayout.restore(section) }
+                }
+            }
             if (openHelp != null && values?.aiHelp == true) {
                 SettingsGroup("Help") {
                     SettingAction(aiHelpText("title"), aiHelpText("disclaimer"), action = openHelp)

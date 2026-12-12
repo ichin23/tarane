@@ -325,7 +325,7 @@ impl YtmClient {
             let device_locale = locale::Locale::from_codes(Some(hl), region.as_deref());
             api.set_locale(device_locale);
             let solver = jsc::Solver::new(dirs.cache());
-            let lyrics = ytm_core::lyrics::Client::without_challenge(api.http(), &dirs);
+            let lyrics = ytm_core::lyrics::Client::without_challenge(api.http(), &dirs).with_disk_cache(dirs.cache());
             let translate = ytm_core::translate::Client::new(api.http(), dirs.cache());
             let client = Arc::new(Self {
                 api: Arc::new(api),
@@ -550,6 +550,18 @@ impl YtmClient {
             )
         })
         .await
+    }
+
+    pub async fn resolve_alternate_stream(
+        self: Arc<Self>,
+        video_id: String,
+        rejected_hls: bool,
+    ) -> Result<StreamInfo, YtmError> {
+        run(async move {
+            require_video_id(&video_id)?;
+            let _account = self.account_changes.read().await;
+            self.finish(self.player().resolve_alternate(&video_id, rejected_hls, false).await.map(Into::into))
+        }).await
     }
 }
 

@@ -105,6 +105,7 @@ internal fun SavedSessionScreen(music: MusicRepository, model: PlayerModel, id: 
     LaunchedEffect(all, session) { if (all != null && session == null) close() }
     if (session == null) return
     val tracks = remember(session) { session.songs.map { it.track() } }
+    val export = org.ytm.app.core.rememberPlaylistExporter(music, session.name) { tracks }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -133,13 +134,14 @@ internal fun SavedSessionScreen(music: MusicRepository, model: PlayerModel, id: 
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Row(Modifier.padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PlayButton(tracks, 0, enabled = tracks.isNotEmpty())
+                        PlayButton(tracks, 0, enabled = tracks.isNotEmpty(), playlistKey = "session:$id")
                         GlassIconButton(Icons.Filled.Shuffle, "Shuffle", size = 48.dp, enabled = tracks.isNotEmpty()) {
                             model.playShuffled(tracks)
                         }
                         Box {
                             GlassIconButton(Icons.Filled.MoreVert, "More", size = 48.dp) { menu = true }
                             DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                                org.ytm.app.core.PlaylistExportItems(export) { menu = false }
                                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true },
                                     leadingIcon = { Icon(Icons.Filled.Edit, null) })
                                 DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; deleting = true },
@@ -147,11 +149,13 @@ internal fun SavedSessionScreen(music: MusicRepository, model: PlayerModel, id: 
                             }
                         }
                     }
+                    org.ytm.app.core.PlaylistResumeButton(music, "session:$id", tracks)
                 }
             }
             // The same song can come twice in a session: rows go by place, not by song.
             items(tracks.size, key = { "s-$it" }) { index ->
                 TrackRow(tracks, index, selected = if (selected.isEmpty()) null else index in selected,
+                    playlistKey = "session:$id",
                     toggleSelection = { selected = selected.toggleSelection(index) },
                     swipeToLike = true, swipeToRemove = { model.removeSessionSong(session, index) })
             }

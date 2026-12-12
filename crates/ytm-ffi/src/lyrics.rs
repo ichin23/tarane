@@ -126,6 +126,9 @@ impl YtmClient {
     pub async fn lyrics(self: Arc<Self>, video_id: String) -> Result<Option<Lyrics>, YtmError> {
         run(async move {
             require_video_id(&video_id)?;
+            if let Some(cached) = self.lyrics.cached(&video_id) {
+                return Ok(select(cached));
+            }
             let track = ytm::song(&self.api, &video_id, false)
                 .await
                 .ok()

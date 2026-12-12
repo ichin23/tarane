@@ -101,6 +101,7 @@ pub enum JamUpdate {
         host: String,
         control: bool,
         queue: bool,
+        queue_limit: Option<u32>,
         members: Vec<JamMember>,
         /// Whether the relay passes on reactions and votes (an older one refuses them).
         reactions: bool,
@@ -145,6 +146,7 @@ pub enum JamUpdate {
     Permissions {
         control: bool,
         queue: bool,
+        queue_limit: Option<u32>,
     },
     State {
         queue: JamQueue,
@@ -182,6 +184,7 @@ impl From<Event> for JamUpdate {
                 host,
                 control,
                 queue,
+                queue_limit,
                 members: m,
                 features,
                 votes,
@@ -190,6 +193,7 @@ impl From<Event> for JamUpdate {
                 host,
                 control,
                 queue,
+                queue_limit,
                 members: members(m),
                 reactions: ["react", "vote"].iter().all(|f| features.iter().any(|x| x == f)),
                 chat: ["chat", "voice"].iter().all(|f| features.iter().any(|x| x == f)),
@@ -214,7 +218,7 @@ impl From<Event> for JamUpdate {
                 host,
                 members: members(m),
             },
-            Event::Control { on, queue } => Self::Permissions { control: on, queue },
+            Event::Control { on, queue, queue_limit } => Self::Permissions { control: on, queue, queue_limit },
             Event::State(s, at) => Self::State {
                 queue: JamQueue {
                     tracks: s.queue.into_iter().map(Into::into).collect(),
@@ -346,6 +350,9 @@ impl JamRoom {
     }
     pub fn permissions(&self, control: bool, queue: bool) {
         self.conn.set_control(control, queue)
+    }
+    pub fn queue_limit(&self, control: bool, queue: bool, limit: u32) {
+        self.conn.set_queue_limit(control, queue, limit);
     }
     pub fn request(&self, action: JamAction) {
         self.conn.request(action.into())

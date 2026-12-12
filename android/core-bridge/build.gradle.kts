@@ -53,6 +53,7 @@ dependencies {
     ksp("androidx.room:room-compiler:2.7.0")
     api("androidx.work:work-runtime:2.12.0")
     implementation("androidx.activity:activity:1.12.2")
+    implementation("androidx.activity:activity-compose:1.12.2")
     // Drive sync's Google sign-in opens in a Custom Tab (the browser, inside the app).
     implementation("androidx.browser:browser:1.10.0")
     implementation("androidx.datastore:datastore-preferences:1.3.0")

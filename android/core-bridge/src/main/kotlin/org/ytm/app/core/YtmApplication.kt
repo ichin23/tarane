@@ -79,6 +79,8 @@ class YtmApplication : Application() {
 class MusicRepository internal constructor(private val application: Application) {
     internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val settings = PlaybackSettings(application, applicationScope)
+    val playlistResume by lazy { PlaylistResume(application) }
+    val homeLayout by lazy { HomeLayout(application) }
     val downloads by lazy { DownloadRepository(application, settings) { songCache } }
     val songCache by lazy { SongCache(application, settings) }
     val spotifyTransfers by lazy { SpotifyTransfers(application) }
@@ -239,17 +241,41 @@ class MusicRepository internal constructor(private val application: Application)
 
     fun playlistsChanged() { playlistRevisions.update { it + 1 } }
 
+    suspend fun playlistTracks(id: String): List<Track> {
+        val revision = accountRevision.value
+        val client = client()
+        val first = client.playlist(id)
+        var cursor = first.continuation
+        try {
+            val songs = try { first.collection.entries.map { it.track }.toMutableList() }
+                finally { first.collection.destroy() }
+            while (true) {
+                val current = cursor ?: break
+                check(accountRevision.value == revision) { "The account changed. Try again." }
+                val page = client.playlistMore(current)
+                cursor = page.continuation
+                current.destroy()
+                songs += page.entries.map { it.track }
+            }
+            check(accountRevision.value == revision) { "The account changed. Try again." }
+            return songs
+        } finally {
+            cursor?.destroy()
+        }
+    }
+
     suspend fun signOut() {
         client().signOut(SignInSite.GOOGLE)
         sessionReplaced()
         accountChanged()
     }
 
-    suspend fun resolve(videoId: String, quality: StreamQuality): StreamInfo {
+    suspend fun resolve(videoId: String, quality: StreamQuality, rejectedHls: Boolean? = null): StreamInfo {
         val client = client()
         val start = SystemClock.elapsedRealtime()
         try {
-            val result = client.resolveStream(videoId, quality)
+            val result = if (rejectedHls == null) client.resolveStream(videoId, quality)
+                else client.resolveAlternateStream(videoId, rejectedHls)
             val elapsed = SystemClock.elapsedRealtime() - start
             val hls = result.source is StreamSource.Hls
             Log.i("YtmApp", "resolve mime=${result.mime} itag=${result.itag} hls=$hls latencyMs=$elapsed")

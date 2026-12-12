@@ -1071,7 +1071,7 @@ fn plain_title(s: &str) -> &str {
 /// a quarter or more of an account's when it's busy), and a refusal costs only that
 /// search. Signed-out results miss some major-label releases, so a song still not
 /// found surely gets one signed-in search before settling.
-async fn search_song(api: &Api, t: &Track) -> Result<Option<(YtTrack, bool)>> {
+pub async fn search_song(api: &Api, t: &Track) -> Result<Option<(YtTrack, bool)>> {
     let mut hits: Vec<YtTrack> = Vec::new();
     let add = |hits: &mut Vec<YtTrack>, found: Vec<YtTrack>| {
         let new: Vec<YtTrack> = found.into_iter().take(5).filter(|h| !hits.iter().any(|x| x.id == h.id)).collect();
@@ -1275,7 +1275,7 @@ mod tests {
     }
 
     fn track(name: &str, artists: &[&str]) -> Track {
-        Track { name: name.into(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None }
+        Track { uri: None, name: name.into(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None }
     }
 
     #[test]
@@ -1442,7 +1442,7 @@ mod live {
         for q in ["drake", "taylor swift", "the weeknd", "kendrick lamar", "billie eilish", "travis scott", "sza", "bad bunny", "doja cat", "post malone", "ariana grande", "frank ocean", "tyler the creator", "lana del rey", "j cole"] {
             for t in crate::ytm::search_songs(&api, q, false).await.unwrap_or_default() {
                 if tracks.len() < n && !tracks.iter().any(|x| x.name == t.title) {
-                    tracks.push(super::Track { name: t.title.clone(), artists: t.artists.iter().map(|a| a.name.clone()).collect(), local: false, art: None, duration: None });
+                    tracks.push(super::Track { uri: None, name: t.title.clone(), artists: t.artists.iter().map(|a| a.name.clone()).collect(), local: false, art: None, duration: None });
                 }
             }
         }
@@ -1761,7 +1761,7 @@ mod live {
         ];
         let mut sure = 0;
         for (name, artists) in songs {
-            let t = super::Track { name: name.to_string(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None };
+            let t = super::Track { uri: None, name: name.to_string(), artists: artists.iter().map(|a| a.to_string()).collect(), local: false, art: None, duration: None };
             let r = super::search_song(&api, &t).await.unwrap();
             println!("{name} -> {:?}", r.as_ref().map(|(h, s)| (h.title.clone(), h.artist_line(), *s)));
             sure += r.is_some_and(|(_, s)| s) as usize;

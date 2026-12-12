@@ -452,6 +452,10 @@ fun CollectionScreen(
     val details = (state.content as? LoadState.Ready)?.value
     var find by rememberSaveable { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val playlistKey = id.takeIf { kind == CollectionKind.PLAYLIST }
+    val export = if (playlistKey != null) org.ytm.app.core.rememberPlaylistExporter(music, details?.title.orEmpty()) {
+        music.playlistTracks(id)
+    } else null
     LaunchedEffect(model) {
         model.messages.collect { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
     }
@@ -502,6 +506,15 @@ fun CollectionScreen(
                             share(context, loaded.title, Links.of(shareTarget))
                         }
                         else ReleaseHeader(loaded, kind, page, tint, playlist, hasMore = state.hasMore,
+                            playlistKey = playlistKey,
+                            export = export,
+                            pinCard = playlistKey?.let { Card(loaded.title, loaded.subtitle.orEmpty(), loaded.thumbs,
+                                Target.Playlist(it), false, emptyList()) },
+                            resume = {
+                                if (playlistKey != null) org.ytm.app.core.PlaylistResumeButton(music, playlistKey, loaded.tracks,
+                                    continuation = playlist,
+                                    loadMore = if (state.hasMore) ({ music.playlistTracks(id) }) else null)
+                            },
                             save = model::save,
                             addSimilar = addSimilar?.takeIf { kind == CollectionKind.PLAYLIST && loaded.editable }
                                 ?.let { action -> { action(id) } },
@@ -549,6 +562,7 @@ fun CollectionScreen(
                             TrackRow(
                                 loaded.tracks, index,
                                 playlist = playlist,
+                                playlistKey = playlistKey,
                                 editablePlaylist = id.takeIf { kind == CollectionKind.PLAYLIST && loaded.editable },
                                 setId = setId,
                                 swipeToLike = kind == CollectionKind.PLAYLIST && id != LIKED_MUSIC,
@@ -607,6 +621,10 @@ private fun ReleaseHeader(
     tint: Color,
     playlist: String?,
     hasMore: Boolean,
+    playlistKey: String?,
+    export: ((org.ytm.app.core.PlaylistExport) -> Unit)?,
+    pinCard: Card?,
+    resume: @Composable () -> Unit,
     save: (Boolean) -> Unit,
     addSimilar: (() -> Unit)?,
     edit: EditOrder,
@@ -645,7 +663,7 @@ private fun ReleaseHeader(
                     verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                     PlayButton(details.tracks, details.tracks.visibleSongIndices(hideExplicit).firstOrNull() ?: 0, playlist,
                         enabled = playable.isNotEmpty(), single = !hasMore && playable.size == 1,
-                        compact = canSavePlaylist && actionWidth < 350.dp)
+                        compact = canSavePlaylist && actionWidth < 350.dp, playlistKey = playlistKey)
                     GlassIconButton(Icons.Filled.Shuffle, "Shuffle", size = 48.dp, enabled = playable.isNotEmpty()) { actions.playShuffled(playable, playlist) }
                     val downloaded = LocalDownloadedSongs.current
                     val all = !hasMore && details.tracks.isNotEmpty() && details.tracks.all { it.id in downloaded }
@@ -673,6 +691,8 @@ private fun ReleaseHeader(
                             }
                             DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
                                 onClick = { more = false; shareIt() })
+                            if (export != null) org.ytm.app.core.PlaylistExportItems(export) { more = false }
+                            if (pinCard != null) org.ytm.app.core.HomePinItem(pinCard) { more = false }
                             if (addSimilar != null && playable.isNotEmpty()) {
                                 DropdownMenuItem(text = { Text("Add 10 like these") }, enabled = !edit.preparing,
                                     onClick = { more = false; addSimilar() })
@@ -701,6 +721,7 @@ private fun ReleaseHeader(
                 GlassIconButton(Icons.Filled.LibraryAdd, "Save playlist to library", Modifier.padding(top = 12.dp),
                     size = 48.dp) { save(true) }
             }
+            if (!edit.editing) resume()
             details.description?.takeIf(String::isNotBlank)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     color = glass.inkFaint, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))

@@ -44,7 +44,7 @@ import java.time.format.FormatStyle
  * day from it, or play the whole day in the order it played.
  */
 @Composable
-internal fun OnThisDayCard(memories: List<Memory>) {
+internal fun OnThisDayCard(memories: List<Memory>, hide: () -> Unit) {
     if (memories.isEmpty()) return
     val glass = LocalGlass.current
     val actions = LocalSongActions.current
@@ -68,6 +68,7 @@ internal fun OnThisDayCard(memories: List<Memory>) {
                     style = MaterialTheme.typography.bodySmall, color = glass.inkDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
+            HomeSectionMenu(hide)
         }
         if (memories.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(memories, key = { _, m -> m.day.toString() }) { i, m -> GlassChip(m.label, i == chosen) { chosen = i } }

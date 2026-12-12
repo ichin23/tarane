@@ -225,8 +225,16 @@ private fun Room(model: PlayerModel, room: JamStatus, invitation: String) {
                     model.permissions(it, room.queue)
                 }
                 Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(glass.hairline))
-                SwitchRow(Icons.AutoMirrored.Filled.QueueMusic, "Add songs", "Up to five each waiting in the queue", room.queue) {
+                SwitchRow(Icons.AutoMirrored.Filled.QueueMusic, "Add songs", "Guests can add songs to the queue", room.queue) {
                     model.permissions(room.control, it)
+                }
+                val limit = room.queueLimit
+                if (room.queue && limit != null) {
+                    val limits = (listOf(1, 3, 5, 10) + limit).distinct().sorted()
+                    Text("Songs waiting per guest", Modifier.padding(start = 16.dp, top = 6.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = glass.inkDim)
+                    org.ytm.app.core.PillSegmentedControl(limits.map(Int::toString), limits.indexOf(limit),
+                        Modifier.fillMaxWidth().padding(12.dp)) { model.guestQueueLimit(limits[it]) }
                 }
             }
             val pauses = model.settings.values.collectAsStateWithLifecycle().value?.jamPausesForCalls == true

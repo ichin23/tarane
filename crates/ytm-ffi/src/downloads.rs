@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ytm_core::{
     downloads, model,
-    stream_resolve::{AudioSource, Source},
+    stream_resolve::AudioSource,
 };
 
 use crate::{Track, YtmClient, YtmError, require_video_id, run};
@@ -40,6 +40,7 @@ impl YtmClient {
             let player = self.player();
             let http = self.api.http();
             let source = self.finish(player.resolve_download(&track.id).await)?;
+            let rejected_hls = matches!(source, AudioSource::Hls(_));
             let progressive = matches!(source, AudioSource::Progressive { .. });
             let mut loudness_db = loudness(&source);
             if let Err(error) =
@@ -52,11 +53,11 @@ impl YtmClient {
                     .downcast_ref::<reqwest::Error>()
                     .and_then(reqwest::Error::status)
                     .is_some_and(|status| matches!(status.as_u16(), 403 | 410));
-                if !progressive || (!forbidden && !error.is::<downloads::IncompleteAudio>()) {
+                if !(forbidden || progressive && error.is::<downloads::IncompleteAudio>()) {
                     return Err(download_error(error));
                 }
                 let source =
-                    self.finish(player.source(Source::VisionOsHls, &track.id, false).await)?;
+                    self.finish(player.resolve_alternate(&track.id, rejected_hls, true).await)?;
                 loudness_db = loudness(&source);
                 downloads::fetch(&http, source, &track, &destination, |done, total| {
                     progress.progress(done, total)

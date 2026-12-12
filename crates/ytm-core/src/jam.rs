@@ -134,7 +134,7 @@ impl Cmd {
 pub enum Event {
     /// Joined (or rejoined after a dropped connection). `features` is what the relay does
     /// beyond protocol v1 (`react`, `vote`); `votes` each song's votes up and down.
-    Welcome { you: String, host: String, control: bool, queue: bool, members: Vec<Member>, features: Vec<String>, votes: HashMap<String, (u32, u32)> },
+    Welcome { you: String, host: String, control: bool, queue: bool, queue_limit: Option<u32>, members: Vec<Member>, features: Vec<String>, votes: HashMap<String, (u32, u32)> },
     /// Someone else in the room reacted.
     Reaction { from: String, name: String, emoji: String },
     /// A song's votes changed: how many up and down from those in the room.
@@ -147,7 +147,7 @@ pub enum Event {
     Call { from: String, name: String, on: bool },
     Members { host: String, members: Vec<Member> },
     /// What guests may do: control playback, add songs.
-    Control { on: bool, queue: bool },
+    Control { on: bool, queue: bool, queue_limit: Option<u32> },
     /// The host's state; `Instant` is when (locally) playback was at `state.pos`.
     State(RoomState, Instant),
     Tick(Tick, Instant),
@@ -213,6 +213,10 @@ impl Jam {
         let mut v = serde_json::to_value(t).unwrap_or_default();
         v["t"] = "tick".into();
         self.send(v);
+    }
+
+    pub fn set_queue_limit(&self, on: bool, queue: bool, limit: u32) {
+        self.send(serde_json::json!({ "t": "control", "on": on, "queue": queue, "queue_limit": limit.clamp(1, 10) }));
     }
 
     /// Host: let guests control playback (`on`) and add songs (`queue`).
@@ -286,6 +290,7 @@ enum In {
         control: bool,
         #[serde(default = "yes")]
         queue: bool,
+        queue_limit: Option<u32>,
         members: Vec<Member>,
         state: Option<Stamped<RoomState>>,
         tick: Option<Stamped<Tick>>,
@@ -305,6 +310,7 @@ enum In {
         on: bool,
         #[serde(default = "yes")]
         queue: bool,
+        queue_limit: Option<u32>,
     },
     State(Stamped<RoomState>),
     Tick(Stamped<Tick>),
@@ -319,13 +325,13 @@ impl In {
     /// fails, since a queue missing a song would no longer match its index.
     fn checked(self) -> Option<Self> {
         Some(match self {
-            In::Welcome { you, host, control, queue, members, state, tick, now, features, mut votes } => {
+            In::Welcome { you, host, control, queue, queue_limit, members, state, tick, now, features, mut votes } => {
                 let state = match state {
                     Some(s) => Some(Stamped { v: s.v.checked()?, ts: s.ts }),
                     None => None,
                 };
                 votes.retain(|vid, _| is_video_id(vid));
-                In::Welcome { you, host, control, queue, members, state, tick, now, features, votes }
+                In::Welcome { you, host, control, queue, queue_limit, members, state, tick, now, features, votes }
             }
             In::React { e, .. } if !REACTIONS.contains(&e.as_str()) => return None,
             In::Votes { vid, .. } if !is_video_id(&vid) => return None,
@@ -536,12 +542,12 @@ impl Conn {
                         continue;
                     };
                     match m {
-                        In::Welcome { you, host, control, queue, members, state, tick, now, features, votes } => {
+                        In::Welcome { you, host, control, queue, queue_limit, members, state, tick, now, features, votes } => {
                             // A first guess until the pings answer.
                             self.offset.store(now - (crate::unix_ms() as i64), Ordering::Relaxed);
                             pings_left = 5;
                             self.create = false;
-                            self.emit(Event::Welcome { you, host, control, queue, members, features, votes });
+                            self.emit(Event::Welcome { you, host, control, queue, queue_limit, members, features, votes });
                             if let Some(s) = state {
                                 let at = self.local_instant(s.ts);
                                 self.emit(Event::State(s.v, at));
@@ -563,7 +569,7 @@ impl Conn {
                             }
                         }
                         In::Call { from, name, on } => self.emit(Event::Call { from, name, on }),
-                        In::Control { on, queue } => self.emit(Event::Control { on, queue }),
+                        In::Control { on, queue, queue_limit } => self.emit(Event::Control { on, queue, queue_limit }),
                         In::State(s) => {
                             let at = self.local_instant(s.ts);
                             self.emit(Event::State(s.v, at));

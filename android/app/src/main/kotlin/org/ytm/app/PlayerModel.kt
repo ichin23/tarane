@@ -62,6 +62,8 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     val dismissed = dismissedState.asStateFlow()
     private val lyricsState = MutableStateFlow<Pair<String, LoadState<Lyrics?>>?>(null)
     val lyrics = lyricsState.asStateFlow()
+    private val lyricsVisible = MutableStateFlow(false)
+    fun showLyrics(visible: Boolean) { lyricsVisible.value = visible }
     private val extrasState = MutableStateFlow<Pair<String, LoadState<LyricsExtras?>>?>(null)
     /** The playing song's lyrics translated and in English letters, while either is switched on. */
     val lyricsExtras = extrasState.asStateFlow()
@@ -80,21 +82,34 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = update()
         override fun onPlayerError(error: PlaybackException) {
-            messages.tryEmit("Playback interrupted. Tap Play to retry.")
+            val failedItem = player?.currentMediaItem?.mediaId
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(650)
+                val current = player ?: return@launch
+                if (current.currentMediaItem?.mediaId == failedItem && current.playerError === error) {
+                    messages.tryEmit("Playback interrupted. Tap Play to retry.")
+                }
+            }
         }
     }
 
     init {
         viewModelScope.launch { org.ytm.app.playback.SleepTimer.ended.collect { messages.emit("Sleep timer ended") } }
         viewModelScope.launch {
-            state.map { it.current?.mediaId?.substringBefore('/') }.distinctUntilChanged().collectLatest { id ->
-                lyricsState.value = id?.let { it to LoadState.Loading }
-                if (id != null) lyricsState.value = id to load { music.client().lyrics(id) }
+            combine(state, lyricsVisible) { playing, visible ->
+                playing.current?.mediaId?.substringBefore('/')?.takeIf { visible }
+            }.distinctUntilChanged().collectLatest { id ->
+                if (id == null) return@collectLatest
+                if (lyricsState.value?.let { it.first == id && it.second is LoadState.Ready } == true) return@collectLatest
+                lyricsState.value = id to LoadState.Loading
+                kotlinx.coroutines.delay(300)
+                lyricsState.value = id to load { music.client().lyrics(id) }
             }
         }
         viewModelScope.launch {
             val wanted = settings.values.map { it?.lyricsTranslate == true || it?.lyricsRomanize == true }.distinctUntilChanged()
-            combine(lyricsState, wanted) { lyrics, on -> lyrics.takeIf { on } }.distinctUntilChanged().collectLatest { loaded ->
+            combine(lyricsState, wanted, lyricsVisible) { lyrics, on, visible -> lyrics.takeIf { on && visible } }
+                .distinctUntilChanged().collectLatest { loaded ->
                 val (id, state) = loaded ?: run { extrasState.value = null; return@collectLatest }
                 val words = (state as? LoadState.Ready)?.value ?: run { extrasState.value = null; return@collectLatest }
                 extrasState.value = id to LoadState.Loading
@@ -153,6 +168,7 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     fun openJam(input: String?, name: String) = command { JamControls.open(input, name) }
     fun leaveJam() = command { JamControls.leave() }
     fun permissions(control: Boolean, queue: Boolean) = command { JamControls.permissions(control, queue) }
+    fun guestQueueLimit(limit: Int) = command { JamControls.guestQueueLimit(limit) }
     /** Listening sessions saved as playlists. */
     val sessions get() = music.sessions
     /** Google Drive sync: whether it's connected, for where saved sessions are kept. */
@@ -183,7 +199,14 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     /** Hosting: whether the music stops for everyone while anyone in the Jam is on a call. */
     fun jamPausesForCalls(on: Boolean) { viewModelScope.launch { music.settings.jamPausesForCalls(on) } }
 
-    override fun play(songs: List<Track>, index: Int, playlist: String?) {
+    override fun play(songs: List<Track>, index: Int, playlist: String?) = playTracks(songs, index, playlist)
+
+    override fun playPlaylist(songs: List<Track>, index: Int, key: String, continuation: String?, toggle: Boolean, ordered: Boolean) {
+        if (toggle && toggles(songs, index)) toggle()
+        else playTracks(songs, index, continuation, key, ordered)
+    }
+
+    private fun playTracks(songs: List<Track>, index: Int, playlist: String?, key: String? = null, ordered: Boolean = false) {
         command { p ->
             if (jam.value.guest) {
                 songs.getOrNull(index)?.let { track ->
@@ -192,11 +215,16 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
                 return@command
             }
             // Offline, only the songs on the phone go in the queue, from the one tapped (or the next that can play).
-            val (list, start) = offlineQueue(songs, index, music.playableOffline.value) ?: run {
+            val offline = music.playableOffline.value
+            val (list, start) = offlineQueue(songs, index, offline) ?: run {
                 messages.emit("None of these songs are on this phone. They play once you're back online.")
                 return@command
             }
-            p.setMediaItems(list.map { it.asMediaItem(playlist) }, start, 0)
+            val indices = if (offline == null) songs.indices.toList() else songs.indices.filter { songs[it].id in offline }
+            if (ordered && p.shuffleModeEnabled) p.shuffleModeEnabled = false
+            p.setMediaItems(list.mapIndexed { i, song ->
+                song.asMediaItem(playlist = playlist.takeIf { offline == null }, playlistKey = key, playlistIndex = indices[i])
+            }, start, 0)
             p.prepare()
             p.play()
         }
@@ -361,7 +389,7 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
             val revision = music.accountRevision.value
             when (val result = load {
                 val client = music.client()
-                val playlist = playlistTracks(id)
+                val playlist = music.playlistTracks(id)
                 val existing = eligibleAiSongs(playlist)
                 if (existing.isEmpty()) return@load "This playlist has no eligible songs to start from."
                 val seeds = listOf(existing.first(), existing[existing.size / 2], existing.last()).map { it.id }.distinct()
@@ -458,7 +486,7 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
             // A long playlist takes a moment to read to its end: say so, rather than seem to do nothing.
             if (playlist != null) messages.emit("Getting the playlist's songs…")
             when (val result = load {
-                val songs = if (playlist == null) tracks else playlistTracks(playlist)
+                val songs = if (playlist == null) tracks else music.playlistTracks(playlist)
                 music.downloads.enqueue(songs)
             }) {
                 is LoadState.Ready -> messages.emit(downloadMessage(result.value))
@@ -487,31 +515,24 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         }
     }
 
-    private suspend fun playlistTracks(id: String): List<Track> {
-        val client = music.client()
-        val first = client.playlist(id)
-        var cursor = first.continuation
-        try {
-            val songs = try { first.collection.entries.map { it.track }.toMutableList() }
-                finally { first.collection.destroy() }
-            while (true) {
-                val current = cursor ?: break
-                val page = client.playlistMore(current)
-                cursor = page.continuation
-                current.destroy()
-                songs += page.entries.map { it.track }
-            }
-            return songs
-        } finally {
-            cursor?.destroy()
-        }
-    }
-
     private val playlistEdit = MutableStateFlow<SongPlaylistEdit?>(null)
     val edit = playlistEdit.asStateFlow()
     fun closePlaylistEdit() { playlistEdit.value = null }
 
     override fun addToPlaylist(track: Track) { playlistEdit.value = SongPlaylistEdit.Add(track) }
+
+    fun addQueueToPlaylist(ids: Set<String>) {
+        val tracks = state.value.queue.filter { it.mediaId in ids }.map { it.toTrack() }
+        if (tracks.isNotEmpty()) playlistEdit.value = SongPlaylistEdit.AddMany(tracks)
+    }
+
+    fun removeFromQueue(ids: Set<String>) = command { player ->
+        if (!jam.value.guest) {
+            for (index in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1) {
+                if (player.getMediaItemAt(index).mediaId in ids) player.removeMediaItem(index)
+            }
+        }
+    }
 
     /** Snoozes a song or artist; when that's what's playing, it moves on to the next song. */
     override fun snooze(snooze: org.ytm.app.core.Snooze) {
@@ -530,10 +551,14 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         playlistEdit.value = SongPlaylistEdit.Remove(track, playlistId, setId)
     }
 
-    override fun tap(songs: List<Track>, index: Int, playlist: String?) {
+    private fun toggles(songs: List<Track>, index: Int): Boolean {
         // A swiped-away song isn't shown as playing, so a tap on it starts it like any other.
         val playingId = state.value.current?.takeUnless { dismissed.value }?.mediaId?.substringBefore('/')
-        if (settings.current.tapToToggle && playingId != null && songs.getOrNull(index)?.id == playingId) toggle()
+        return settings.current.tapToToggle && playingId != null && songs.getOrNull(index)?.id == playingId
+    }
+
+    override fun tap(songs: List<Track>, index: Int, playlist: String?) {
+        if (toggles(songs, index)) toggle()
         else play(songs, index, playlist)
     }
 

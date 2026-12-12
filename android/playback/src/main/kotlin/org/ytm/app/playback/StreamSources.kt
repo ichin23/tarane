@@ -35,11 +35,12 @@ import uniffi.ytm_ffi.StreamSource
 import java.io.IOException
 
 internal val MediaItem.videoId get() = mediaId.substringBefore('/')
-internal class RefreshStream : IOException("The stream address changed")
+internal class RefreshStream(val rejectedHls: Boolean? = null) : IOException("The stream address changed")
 
 internal class Streams(private val music: MusicRepository) {
     private data class Entry(val network: Long, val account: Long, val quality: StreamQuality, val info: StreamInfo)
     private val entries = LruCache<String, Entry>(12)
+    private val alternatives = LruCache<String, Boolean>(12)
     private data class Local(val loudness: Float?)
     private val local = LruCache<String, Local>(12)
 
@@ -65,12 +66,17 @@ internal class Streams(private val music: MusicRepository) {
             val account = music.accountRevision.value
             music.settings.read()
             val quality = music.streamQuality()
-            music.resolve(id, quality).also { entries.put(id, Entry(network, account, quality, it)) }
+            music.resolve(id, quality, alternatives.remove(id)).also { entries.put(id, Entry(network, account, quality, it)) }
         }
     }
 
     fun rejected(id: String, info: StreamInfo) = synchronized(entries) {
         if (entries.get(id)?.info === info) entries.remove(id)
+    }
+
+    fun useAlternate(id: String, rejectedHls: Boolean) {
+        alternatives.put(id, rejectedHls)
+        entries.remove(id)
     }
 }
 
@@ -118,7 +124,7 @@ internal class SongSources(
                 } catch (error: HttpDataSource.InvalidResponseCodeException) {
                     if (error.responseCode !in listOf(403, 410)) throw error
                     streams.rejected(id, used)
-                    throw RefreshStream()
+                    throw RefreshStream(used.source is StreamSource.Hls)
                 }
             }
             ResolvingDataSource(checked) { spec ->
