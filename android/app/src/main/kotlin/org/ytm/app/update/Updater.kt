@@ -52,7 +52,8 @@ internal sealed interface UpdateState {
  */
 internal object Updater {
     private const val REPO = "manish0467/tarane"
-    private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val EDGE_LATEST = "https://tarane.gettarane.workers.dev/api/update"
+    private const val GITHUB_LATEST = "https://api.github.com/repos/$REPO/releases/latest"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
@@ -202,16 +203,28 @@ internal object Updater {
     }
 
     private fun latest(): Release? {
-        val connection = open(LATEST)
+        // Prefer Tarane's edge-cached release endpoint (avoids GitHub's 60 req/hr/IP limit on carrier CGNAT).
+        // Fall back to GitHub directly if the edge endpoint is unreachable or not yet deployed.
+        runCatching { fetchRelease(EDGE_LATEST, github = false) }
+            .onSuccess { return it }
+        return fetchRelease(GITHUB_LATEST, github = true)
+    }
+
+    private fun fetchRelease(url: String, github: Boolean): Release? {
+        val connection = open(url)
         try {
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            if (github) connection.setRequestProperty("Accept", "application/vnd.github+json")
             when (val code = connection.responseCode) {
                 HttpURLConnection.HTTP_OK -> Unit
-                HttpURLConnection.HTTP_NOT_FOUND -> return null // no release yet
+                HttpURLConnection.HTTP_NOT_FOUND -> if (github) return null else throw IOException("Edge endpoint not found.")
                 403, 429 -> throw IOException("GitHub is limiting requests. Try again later.")
-                else -> throw IOException("GitHub answered $code.")
+                else -> throw IOException("Update server answered $code.")
             }
-            return parseRelease(JSONObject(connection.inputStream.bufferedReader().use { it.readText() }))
+            val release = parseRelease(JSONObject(connection.inputStream.bufferedReader().use { it.readText() }))
+            if (!github && (versionCode(release.tag) == null || release.assets.none { it.name == SUMS })) {
+                throw IOException("Incomplete release data from Tarane.")
+            }
+            return release
         } finally {
             connection.disconnect()
         }

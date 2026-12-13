@@ -30,9 +30,10 @@
         <code>youtubei.googleapis.com</code>, <code>googlevideo.com</code>, <code>googleusercontent.com</code>,
         <code>accounts.google.com</code>): browsing, search, playback, downloads, and your library, likes and
         playlists. Your sign-in itself stays on your phone.</li>
-      <li><strong>Tarane's sign-up list</strong> (on Neon, <code>neon.tech</code>), each time you sign in with
+      <li><strong>Tarane's sign-up list</strong> (on Neon, <code>neon.tech</code>), when you sign in with
         Google: the account's email address, name and YouTube handle, and the app's version, so Tarane's developer
-        knows who uses it. Nothing about what you play or search is sent. To have your entry deleted, email
+        knows who uses it. The phone remembers the last recorded email and app version to skip duplicate
+        requests. Nothing about what you play or search is sent. To have your entry deleted, email
         <a href="mailto:alenboshdev@gmail.com">alenboshdev@gmail.com</a>.</li>
       <li><strong>MusicBrainz</strong> (<code>musicbrainz.org</code>), when you choose Soundtracks in Search
         or open About this song. Tarane sends the name you searched for to find soundtrack albums, or the
@@ -44,9 +45,9 @@
       <li><strong>SponsorBlock</strong> (<code>sponsor.ajay.app</code>): the first four characters of a hash of the
         video's ID, to find non-music parts of music videos to skip. It never learns which video is playing.</li>
       <li><strong>Listening now</strong> (<code>jam.gettarane.workers.dev</code>, on Cloudflare), while music plays:
-        about every two minutes, a random ID made up each time playback starts, and a word when it stops. Nothing
-        else is sent. The relay forgets an ID five minutes after it last heard it and keeps only the count, which
-        this website shows.</li>
+        about every four minutes, a random ID made up by the app, and a signal when playback stops.
+        The relay keeps active IDs in memory and expires them after ten minutes without a ping. It stores
+        aggregate peak counts, and this website shows the current count.</li>
     </ul>
 
     <h2>Only when you use them</h2>
@@ -72,9 +73,10 @@
     <h2>On by default, with a switch</h2>
     <ul>
       <li><strong>Updates</strong> are on by default in builds with an in-app updater. When you open or return
-        to Tarane, it asks GitHub (<code>api.github.com</code>) for the latest release if the last successful
-        check was at least an hour ago or it has never received an answer. It downloads the release from
-        <code>github.com</code> when you choose to update. Turn off automatic checks in Settings › About.</li>
+        to Tarane, it checks this website for the latest release if the last successful check was at least
+        12 hours ago or it has never received an answer. If the website check fails, it asks GitHub
+        (<code>api.github.com</code>). It downloads the release from <code>github.com</code> when you choose to
+        update. Turn off automatic checks in Settings › About.</li>
       <li><strong>Android's backup</strong> (your phone's settings, backup by Google): your play history (what
         Replay, History and Jam stats are made from) goes into your phone's backup in your Google account, about
         once a day, so it comes back when you install Tarane on a new or reset phone. Tarane never sees the

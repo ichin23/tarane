@@ -3,6 +3,7 @@
 //! See README.md for the protocol.
 
 use serde::{Deserialize, Serialize};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 use worker::*;
@@ -594,7 +595,7 @@ fn youtube_image(url: &str) -> bool {
 }
 
 /// `POST /listening` with `{"id": "...", "stop": false}`: an app playing music says so about every
-/// two minutes, under a random ID it makes up each time it starts. Only the count is kept.
+/// four minutes, under a random ID. Only aggregate counts are persisted.
 async fn listening(mut req: Request, env: &Env) -> Result<Response> {
     if req.method() != Method::Post {
         return Response::error("expected POST", 405);
@@ -627,17 +628,27 @@ fn stats_stub(env: &Env) -> Result<Stub> {
 const STALE_MS: i64 = 25 * 60 * 1000;
 
 /// An app that hasn't said it's playing for this long no longer counts as listening
-/// (apps say so about every two minutes).
-const LISTEN_MS: i64 = 5 * 60 * 1000;
+/// (apps say so about every four minutes).
+const LISTEN_MS: i64 = 10 * 60 * 1000;
 
-/// The most listeners counted at once, so made-up IDs can't fill the table.
-const LISTEN_CAP: i64 = 20_000;
+/// Minimum interval between stale-entry sweeps inside [Stats], so pings don't scan on every request.
+const PRUNE_EVERY_MS: i64 = 30 * 1000;
+
+/// The most listeners counted at once, so made-up IDs can't fill memory.
+const LISTEN_CAP: usize = 50_000;
 
 /// One object for the whole service: rooms report joins and leaves here, and
 /// `GET /stats` reads it. Holds counts only, never room codes or names.
+/// Active `/listening` IDs live in memory so heartbeats do zero SQLite I/O
+/// unless a new peak is reached.
 #[durable_object]
 pub struct Stats {
     sql: SqlStorage,
+    listening: RefCell<HashMap<String, i64>>,
+    last_room_prune: Cell<i64>,
+    last_listening_prune: Cell<i64>,
+    peak_all: Cell<i64>,
+    peak_day: RefCell<(String, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -672,9 +683,10 @@ impl DurableObject for Stats {
         let sql = state.storage().sql();
         for q in [
             "CREATE TABLE IF NOT EXISTS live (code TEXT PRIMARY KEY, members INTEGER NOT NULL, started INTEGER NOT NULL, seen INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS live_seen_idx ON live(seen)",
             "CREATE TABLE IF NOT EXISTS counters (k TEXT PRIMARY KEY, v INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, rooms INTEGER NOT NULL DEFAULT 0, joins INTEGER NOT NULL DEFAULT 0, peak_listeners INTEGER NOT NULL DEFAULT 0)",
-            "CREATE TABLE IF NOT EXISTS listening (id TEXT PRIMARY KEY, seen INTEGER NOT NULL)",
+            "DROP TABLE IF EXISTS listening",
         ] {
             if let Err(e) = sql.exec(q, None) {
                 console_error!("stats schema: {e}");
@@ -682,15 +694,30 @@ impl DurableObject for Stats {
         }
         // Added after `daily` existed; fails harmlessly once the column is there.
         let _ = sql.exec("ALTER TABLE daily ADD COLUMN peak_listening INTEGER NOT NULL DEFAULT 0", None);
-        Self { sql }
+        let peak_all = sql
+            .exec("SELECT v FROM counters WHERE k = 'peak_listening'", None)
+            .ok()
+            .and_then(|c| c.to_array::<Num>().ok())
+            .and_then(|rows| rows.into_iter().next())
+            .and_then(|n| n.v)
+            .unwrap_or(0.0) as i64;
+        Self {
+            sql,
+            listening: RefCell::new(HashMap::new()),
+            last_room_prune: Cell::new(0),
+            last_listening_prune: Cell::new(0),
+            peak_all: Cell::new(peak_all),
+            peak_day: RefCell::new((String::new(), 0)),
+        }
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let now = now() as i64;
-        self.sql.exec("DELETE FROM live WHERE seen < ?", vec![(now - STALE_MS).into()])?;
-        self.sql.exec("DELETE FROM listening WHERE seen < ?", vec![(now - LISTEN_MS).into()])?;
         match req.path().as_str() {
             "/report" => {
+                if now - self.last_room_prune.get() >= PRUNE_EVERY_MS {
+                    self.prune_live(now)?;
+                }
                 let r: Report = req.json().await?;
                 self.record(&r, now)?;
                 Response::ok("ok")
@@ -701,8 +728,10 @@ impl DurableObject for Stats {
                 Response::ok("ok")
             }
             "/stats" => {
+                self.prune_live(now)?;
+                self.prune_listening(now);
                 let mut res = Response::from_json(&self.snapshot(now)?)?;
-                res.headers_mut().set("Cache-Control", "no-store")?;
+                res.headers_mut().set("Cache-Control", "public, max-age=15")?;
                 res.headers_mut().set("Access-Control-Allow-Origin", "*")?;
                 Ok(res)
             }
@@ -712,33 +741,59 @@ impl DurableObject for Stats {
 }
 
 impl Stats {
+    fn prune_live(&self, now: i64) -> Result<()> {
+        self.sql.exec("DELETE FROM live WHERE seen < ?", vec![(now - STALE_MS).into()])?;
+        self.last_room_prune.set(now);
+        Ok(())
+    }
+
+    fn prune_listening(&self, now: i64) {
+        self.listening.borrow_mut().retain(|_, seen| *seen >= now - LISTEN_MS);
+        self.last_listening_prune.set(now);
+    }
+
     fn listen(&self, p: &Ping, now: i64) -> Result<()> {
-        if p.stop {
-            self.sql.exec("DELETE FROM listening WHERE id = ?", vec![p.id.as_str().into()])?;
-            return Ok(());
+        if now - self.last_listening_prune.get() >= PRUNE_EVERY_MS {
+            self.prune_listening(now);
         }
-        let known = self.num("SELECT 1 AS v FROM listening WHERE id = ?", vec![p.id.as_str().into()])?.is_some();
-        if !known && self.listening()? >= LISTEN_CAP {
-            return Ok(());
+        let count = {
+            let mut map = self.listening.borrow_mut();
+            if p.stop {
+                map.remove(&p.id);
+                return Ok(());
+            }
+            if !map.contains_key(&p.id) && map.len() >= LISTEN_CAP {
+                return Ok(());
+            }
+            map.insert(p.id.clone(), now);
+            map.len() as i64
+        };
+        if count > self.peak_all.get() {
+            self.peak("peak_listening", count)?;
+            self.peak_all.set(count);
         }
-        self.sql.exec(
-            "INSERT INTO listening (id, seen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET seen = excluded.seen",
-            vec![p.id.as_str().into(), now.into()],
-        )?;
-        let count = self.listening()?;
         let day = day_of(now);
-        self.peak("peak_listening", count)?;
-        self.sql.exec("INSERT OR IGNORE INTO daily (day) VALUES (?)", vec![day.as_str().into()])?;
-        self.sql.exec(
-            "UPDATE daily SET peak_listening = max(peak_listening, ?) WHERE day = ?",
-            vec![count.into(), day.as_str().into()],
-        )?;
+        let mut day_peak = self.peak_day.borrow_mut();
+        if day_peak.0 != day {
+            let stored = self
+                .num("SELECT peak_listening AS v FROM daily WHERE day = ?", vec![day.as_str().into()])?
+                .unwrap_or(0.0) as i64;
+            *day_peak = (day.clone(), stored);
+        }
+        if count > day_peak.1 {
+            self.sql.exec("INSERT OR IGNORE INTO daily (day) VALUES (?)", vec![day.as_str().into()])?;
+            self.sql.exec(
+                "UPDATE daily SET peak_listening = max(peak_listening, ?) WHERE day = ?",
+                vec![count.into(), day.as_str().into()],
+            )?;
+            day_peak.1 = count;
+        }
         Ok(())
     }
 
     /// Apps playing music right now.
     fn listening(&self) -> Result<i64> {
-        Ok(self.num("SELECT count(*) AS v FROM listening", None)?.unwrap_or(0.0) as i64)
+        Ok(self.listening.borrow().len() as i64)
     }
 
     fn record(&self, r: &Report, now: i64) -> Result<()> {

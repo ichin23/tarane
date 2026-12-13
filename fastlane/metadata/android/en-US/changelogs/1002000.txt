@@ -1,0 +1,5 @@
+• Choose how long Tarane keeps the screen on while idle, or use your phone’s timeout.
+• Open or share the Tarane website and read the privacy policy from Settings.
+• AI settings and chat now show a BETA label.
+• Builds with the in-app updater have a redesigned dialog and less frequent automatic checks.
+• Reduced repeat sign-up requests and database traffic for the live listener count.
