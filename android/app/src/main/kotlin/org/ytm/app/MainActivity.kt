@@ -15,6 +15,7 @@ import org.ytm.app.core.LocalDownloadedSongs
 import org.ytm.app.core.LocalPlayableOffline
 import org.ytm.app.core.LocalDownloadNotificationPermission
 import android.os.Bundle
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -87,6 +88,8 @@ import org.ytm.app.core.LocalTapToToggle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +109,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import org.ytm.app.account.AccountButton
 import org.ytm.app.account.SignInOffer
 import org.ytm.app.collection.CollectionKind
@@ -123,6 +132,8 @@ import uniffi.ytm_ffi.Target
 
 class MainActivity : ComponentActivity() {
     private var invitation by mutableStateOf<String?>(null)
+    private var screenTimeoutMinutes: Int? = null
+    private var screenTimeoutJob: Job? = null
 
     /** A launcher shortcut's destination (search, library), until the app has gone there. */
     private var shortcut by mutableStateOf<String?>(null)
@@ -146,12 +157,48 @@ class MainActivity : ComponentActivity() {
         readInvitation(intent)
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if ((screenTimeoutMinutes ?: 0) > 0) updateScreenTimeout()
+    }
+
+    private fun updateScreenTimeout() {
+        screenTimeoutJob?.cancel()
+        screenTimeoutJob = null
+        val minutes = screenTimeoutMinutes
+        if (minutes == null) {
+            window.clearFlags(FLAG_KEEP_SCREEN_ON)
+            return
+        }
+        window.addFlags(FLAG_KEEP_SCREEN_ON)
+        if (minutes > 0) {
+            screenTimeoutJob = lifecycleScope.launch {
+                delay(minutes * 60_000L)
+                window.clearFlags(FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // A music app: the screen stays awake for as long as Tarane is on it (only while visible).
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (savedInstanceState == null) readInvitation(intent)
         val music = (application as YtmApplication).music
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    music.settings.values.filterNotNull()
+                        .map { preferences -> preferences.screenTimeoutMinutes.takeIf { preferences.keepScreenOn } }
+                        .distinctUntilChanged()
+                        .collect { minutes ->
+                            screenTimeoutMinutes = minutes
+                            updateScreenTimeout()
+                        }
+                } finally {
+                    screenTimeoutMinutes = null
+                    updateScreenTimeout()
+                }
+            }
+        }
         setContent {
             val model: PlayerModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
@@ -189,7 +236,7 @@ private enum class Tab(val route: String, val title: String) {
     SEARCH("search", "Search"),
     LIBRARY("library", "Library"),
     DOWNLOADS("downloads", "Downloads"),
-    AI("ai-mix", "AI"),
+    AI("ai-mix", "AI BETA"),
 }
 
 @Composable

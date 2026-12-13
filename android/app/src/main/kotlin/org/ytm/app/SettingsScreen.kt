@@ -1,21 +1,28 @@
 package org.ytm.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import org.ytm.app.update.summary
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,6 +34,8 @@ import org.ytm.app.core.MusicRepository
 import org.ytm.app.core.ScreenHeading
 import org.ytm.app.account.AccountSection
 import org.ytm.app.core.Dimens
+import org.ytm.app.core.SCREEN_TIMEOUT_CHOICES
+import org.ytm.app.core.SCREEN_TIMEOUT_UNLIMITED
 import org.ytm.app.core.SKIP_CHOICES
 import org.ytm.app.search.clearSearchHistory
 import coil.imageLoader
@@ -50,8 +59,11 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import org.ytm.app.core.load
+import org.ytm.app.core.share
 import uniffi.ytm_ffi.aiHelpText
 import uniffi.ytm_ffi.StreamQuality
+
+private const val TARANE_WEBSITE = "https://tarane.gettarane.workers.dev/"
 
 @Composable
 internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp: (() -> Unit)? = null) {
@@ -59,6 +71,7 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var licences by remember { mutableStateOf(false) }
+    var choosingScreenTimeout by rememberSaveable { mutableStateOf(false) }
 
     fun change(action: suspend () -> Unit) {
         scope.launch {
@@ -67,6 +80,14 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
     }
 
     val context = LocalContext.current
+    fun openLink(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            message = "No browser is available to open the link."
+        }
+    }
+
     val sharedAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) change { music.settings.sharedDownloads(true) }
         else message = "Storage access is required to share downloads on this Android version."
@@ -91,6 +112,24 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                 }
                 SettingSwitch("Reduce motion", settings.reduceMotion, subtitle = "Keep the player backdrop and placeholders still") {
                     change { music.settings.reduceMotion(it) }
+                }
+            }
+            SettingsGroup("Screen timeout") {
+                SettingSwitch(
+                    "Keep screen on",
+                    settings.keepScreenOn,
+                    subtitle = if (settings.keepScreenOn) "While Tarane is open" else "Use your phone’s screen timeout",
+                ) { change { music.settings.keepScreenOn(it) } }
+                if (settings.keepScreenOn) {
+                    SettingAction("Idle timeout", screenTimeoutLabel(settings.screenTimeoutMinutes)) {
+                        choosingScreenTimeout = true
+                    }
+                }
+            }
+            if (settings.keepScreenOn && choosingScreenTimeout) {
+                ScreenTimeoutPicker(settings.screenTimeoutMinutes, dismiss = { choosingScreenTimeout = false }) { minutes ->
+                    choosingScreenTimeout = false
+                    change { music.settings.screenTimeoutMinutes(minutes) }
                 }
             }
             SettingsGroup("Skip buttons") {
@@ -226,6 +265,9 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                     runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
                 }
                 SettingAction("Tarane", "Version $version · GPL-3.0") {}
+                SettingAction("Website") { openLink(TARANE_WEBSITE) }
+                SettingAction("Share app") { share(context, "Tarane", TARANE_WEBSITE) }
+                SettingAction("Privacy policy") { openLink("${TARANE_WEBSITE}privacy/") }
                 // F-Droid's build has no updater of its own: F-Droid updates it.
                 if (org.ytm.app.BuildConfig.SELF_UPDATE) {
                     val update by org.ytm.app.update.Updater.state.collectAsStateWithLifecycle()
@@ -234,8 +276,7 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                         else org.ytm.app.update.Updater.check(context, manual = true)
                     }
                     var automatic by remember { mutableStateOf(org.ytm.app.update.Updater.automatic(context)) }
-                    SettingSwitch("Check for updates automatically", automatic,
-                        subtitle = "Once a day, asks GitHub whether a newer Tarane is out") {
+                    SettingSwitch("Check for updates automatically", automatic) {
                         automatic = it
                         org.ytm.app.update.Updater.setAutomatic(context, it)
                     }
@@ -262,6 +303,38 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
             confirmButton = { TextButton(onClick = { licences = false }) { Text("Close") } },
         )
     }
+}
+
+private fun screenTimeoutLabel(minutes: Int): String = when (minutes) {
+    SCREEN_TIMEOUT_UNLIMITED -> "No limit"
+    1 -> "1 minute"
+    else -> "$minutes minutes"
+}
+
+@Composable
+private fun ScreenTimeoutPicker(selectedMinutes: Int, dismiss: () -> Unit, select: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Idle timeout") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                Text("After this much time without interaction, your phone’s screen timeout takes over.")
+                SCREEN_TIMEOUT_CHOICES.forEach { minutes ->
+                    val selected = minutes == selectedMinutes
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected, role = Role.RadioButton) { select(minutes) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(screenTimeoutLabel(minutes))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 /** A titled glass card holding related settings. */

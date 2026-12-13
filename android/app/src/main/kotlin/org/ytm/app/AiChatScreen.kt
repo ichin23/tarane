@@ -235,7 +235,7 @@ internal fun AiChatScreen(
 
     Column(Modifier.fillMaxSize().padding(top = chrome.calculateTopPadding())
         .imePadding().padding(bottom = if (keyboardVisible) 0.dp else chrome.calculateBottomPadding())) {
-        ScreenHeading("AI chat") {
+        ScreenHeading("AI chat · BETA") {
             Row {
                 if (close != null) GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", size = 36.dp, onClick = close)
                 if (chat.turns.isNotEmpty()) GlassIconButton(Icons.Filled.DeleteOutline, "Clear chat", size = 36.dp, enabled = !busy) { clear = true }

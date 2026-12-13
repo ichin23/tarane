@@ -50,7 +50,7 @@ internal suspend fun MusicRepository.aiProviders(): Set<AiProvider> {
 @Composable
 internal fun AiSettings(music: MusicRepository, settings: PlaybackPreferences) {
     val scope = rememberCoroutineScope()
-    SettingsGroup("AI") {
+    SettingsGroup("AI · BETA") {
         SettingSwitch("Enable AI", settings.aiEnabled) {
             scope.launch { music.settings.aiEnabled(it) }
         }

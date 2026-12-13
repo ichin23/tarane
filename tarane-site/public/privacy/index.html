@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy · Tarane</title>
+  <title>Privacy Policy · Tarane</title>
   <meta name="description" content="What Tarane sends, to whom, and when. It has no account of its own, no ads and no analytics.">
   <meta name="theme-color" content="#1E1030">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -20,7 +20,7 @@
   </header>
 
   <main class="doc">
-    <h1>Privacy</h1>
+    <h1>Privacy Policy</h1>
     <p>Tarane has no account of its own, no ads and no analytics. The app talks only to the services below, and
       only for the features that need them.</p>
 
@@ -34,8 +34,9 @@
         Google: the account's email address, name and YouTube handle, and the app's version, so Tarane's developer
         knows who uses it. Nothing about what you play or search is sent. To have your entry deleted, email
         <a href="mailto:alenboshdev@gmail.com">alenboshdev@gmail.com</a>.</li>
-      <li><strong>MusicBrainz</strong> (<code>musicbrainz.org</code>), when you choose Soundtracks in Search: the name you
-        searched for, to find the show's or film's official soundtrack albums.</li>
+      <li><strong>MusicBrainz</strong> (<code>musicbrainz.org</code>), when you choose Soundtracks in Search
+        or open About this song. Tarane sends the name you searched for to find soundtrack albums, or the
+        song's title and artist to find recording credits and release details.</li>
       <li><strong>Lyrics</strong> (<code>lyrics.api.dacubeking.com</code>, <code>unison.betterlyrics.org</code>,
         <code>lrclib.net</code>): the song's YouTube ID, title, artist, album and length, to find its lyrics.</li>
       <li><strong>Free Dictionary API</strong> (<code>freedictionaryapi.com</code>), only when you hold a word in the
@@ -50,6 +51,8 @@
 
     <h2>Only when you use them</h2>
     <ul>
+      <li><strong>YouTube watch history</strong> sends songs you play to your signed-in YouTube account
+        when you enable it in Settings › Playback. It is off by default.</li>
       <li><strong>Last.fm</strong> (<code>ws.audioscrobbler.com</code>) and <strong>ListenBrainz</strong>
         (<code>api.listenbrainz.org</code>), after you connect an account: the songs you play (title, artist, album,
         length and when you played them).</li>
@@ -68,21 +71,24 @@
 
     <h2>On by default, with a switch</h2>
     <ul>
-      <li><strong>Updates</strong> (Settings › About): once a day, the app asks GitHub (<code>api.github.com</code>)
-        for Tarane's latest release, and downloads it from <code>github.com</code> when you choose to update.</li>
+      <li><strong>Updates</strong> are on by default in builds with an in-app updater. When you open or return
+        to Tarane, it asks GitHub (<code>api.github.com</code>) for the latest release if the last successful
+        check was at least an hour ago or it has never received an answer. It downloads the release from
+        <code>github.com</code> when you choose to update. Turn off automatic checks in Settings › About.</li>
       <li><strong>Android's backup</strong> (your phone's settings, backup by Google): your play history (what
         Replay, History and Jam stats are made from) goes into your phone's backup in your Google account, about
         once a day, so it comes back when you install Tarane on a new or reset phone. Tarane never sees the
         backup. Your sign-in, settings and downloads are left out.</li>
     </ul>
 
-    <h2>AI features, with your own keys</h2>
+    <h2>Optional AI features (beta)</h2>
     <p>AI features are off by default and use API keys you supply. Keys are kept in your phone's
       secret store and each key goes only to its provider: Gemini
       (<code>generativelanguage.googleapis.com</code>), Groq (<code>api.groq.com</code>) or OpenRouter
       (<code>openrouter.ai</code>). OpenRouter is asked for routes with data collection off and zero
-      data retention; provider terms still apply. Each feature has its own switch and makes at most
-      one request per action, and answers are cached on the phone where that helps.</p>
+      data retention. Provider terms and retention policies still apply. Testing a key sends a short sample
+      prompt. If a provider is unavailable, Tarane may try another provider you have configured. Some
+      features cache their answers on the phone.</p>
     <ul>
       <li><strong>Make a Mix</strong>: the description you type, plus up to 15 artist names from the
         last 90 days only if you agree for that mix. Suggested songs are checked in YouTube Music.</li>
@@ -116,8 +122,8 @@
     </ul>
 
     <h2>This website</h2>
-    <p>It sets no cookies and keeps no logs of its own. Your browser asks the relay for the live counts; the
-      site's server gets the latest release, its notes and the downloads from GitHub, so your browser never has to.</p>
+    <p>The website sets no cookies. Your browser asks the relay for live counts. The website's server
+      fetches release details and downloads from GitHub.</p>
 
     <h2>Contact</h2>
     <p>Questions about privacy, or a request to delete your entry from the sign-up list:

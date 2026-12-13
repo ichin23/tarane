@@ -39,6 +39,8 @@ data class PlaybackPreferences(
     val bandLevels: Map<Int, Int> = emptyMap(),
     val theme: ThemeMode = ThemeMode.DARK,
     val reduceMotion: Boolean = false,
+    val keepScreenOn: Boolean = true,
+    val screenTimeoutMinutes: Int = SCREEN_TIMEOUT_UNLIMITED,
     /** Whether the app takes its colours from the playing song's cover. */
     val coverColors: Boolean = true,
     /** How far the skip back and skip forward buttons jump, in seconds. */
@@ -119,6 +121,10 @@ private val pitch = floatPreferencesKey("pitch")
 private val equalizer = booleanPreferencesKey("equalizer_enabled")
 private val theme = stringPreferencesKey("theme")
 private val reduceMotion = booleanPreferencesKey("reduce_motion")
+private val keepScreenOn = booleanPreferencesKey("keep_screen_on")
+private val screenTimeoutMinutes = intPreferencesKey("screen_timeout_minutes")
+const val SCREEN_TIMEOUT_UNLIMITED = 0
+val SCREEN_TIMEOUT_CHOICES = listOf(1, 2, 5, 10, 15, 30, 60, SCREEN_TIMEOUT_UNLIMITED)
 private val coverColors = booleanPreferencesKey("cover_colors")
 private val skipBack = intPreferencesKey("skip_back_seconds")
 private val mobileHigh = booleanPreferencesKey("mobile_high_quality")
@@ -172,8 +178,9 @@ private const val BAND_PREFIX = "equalizer_hz_"
 // Only portable preferences. Account state, tokens, AI consent and download locations stay local.
 private val portableBooleans = listOf(wifiDownloads, highQuality, mobileHigh, hideExplicit, podcasts, normalize,
     sponsorBlock, equalizer, reduceMotion, coverColors, skipSilence, autoplay, holdToLike, tapToToggle,
-    lyricsTranslate, lyricsRomanize, jamPausesForCalls)
-private val portableInts = listOf(skipBack, skipForward, smartSize, storageLimit, songCache, holdToLikeSeconds, lastSleepMinutes, crossfade)
+    lyricsTranslate, lyricsRomanize, jamPausesForCalls, keepScreenOn)
+private val portableInts = listOf(skipBack, skipForward, smartSize, storageLimit, songCache, holdToLikeSeconds,
+    lastSleepMinutes, crossfade, screenTimeoutMinutes)
 private val portableStrings = listOf(theme, smartMode, country, liveLyrics)
 private val portableFloats = listOf(speed, pitch)
 
@@ -200,6 +207,9 @@ class PlaybackSettings internal constructor(context: Context, scope: CoroutineSc
             }.toMap(),
             theme = ThemeMode.entries.firstOrNull { it.name == prefs[theme] } ?: ThemeMode.DARK,
             reduceMotion = prefs[reduceMotion] ?: false,
+            keepScreenOn = prefs[keepScreenOn] ?: true,
+            screenTimeoutMinutes = prefs[screenTimeoutMinutes]?.takeIf { it in SCREEN_TIMEOUT_CHOICES }
+                ?: SCREEN_TIMEOUT_UNLIMITED,
             coverColors = prefs[coverColors] ?: true,
             skipBackSeconds = prefs[skipBack]?.takeIf { it in SKIP_CHOICES } ?: 10,
             skipForwardSeconds = prefs[skipForward]?.takeIf { it in SKIP_CHOICES } ?: 10,
@@ -271,6 +281,7 @@ class PlaybackSettings internal constructor(context: Context, scope: CoroutineSc
                     songCache -> value in SONG_CACHE_SIZES
                     holdToLikeSeconds -> value in HOLD_TO_LIKE_SECONDS
                     crossfade -> value in CROSSFADE_CHOICES
+                    screenTimeoutMinutes -> value in SCREEN_TIMEOUT_CHOICES
                     lastSleepMinutes -> value in 1..1440
                     storageLimit -> value >= 100
                     else -> false
@@ -314,6 +325,11 @@ class PlaybackSettings internal constructor(context: Context, scope: CoroutineSc
     suspend fun equalizer(enabled: Boolean) { store.edit { it[equalizer] = enabled } }
     suspend fun theme(mode: ThemeMode) { store.edit { it[theme] = mode.name } }
     suspend fun reduceMotion(enabled: Boolean) { store.edit { it[reduceMotion] = enabled } }
+    suspend fun keepScreenOn(enabled: Boolean) { store.edit { it[keepScreenOn] = enabled } }
+    suspend fun screenTimeoutMinutes(minutes: Int) {
+        require(minutes in SCREEN_TIMEOUT_CHOICES)
+        store.edit { it[screenTimeoutMinutes] = minutes }
+    }
     suspend fun coverColors(enabled: Boolean) { store.edit { it[coverColors] = enabled } }
     suspend fun skipBack(seconds: Int) { store.edit { it[skipBack] = seconds } }
     suspend fun skipForward(seconds: Int) { store.edit { it[skipForward] = seconds } }

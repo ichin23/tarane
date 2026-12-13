@@ -1,4 +1,4 @@
-# Privacy
+# Privacy Policy
 
 Tarane has no account of its own, no ads and no analytics. The app talks only to the services
 below, and only for the features that need them.
@@ -35,9 +35,10 @@ below, and only for the features that need them.
   minutes, under a random ID made up each time playback starts, and says when it stops. Nothing else
   is sent. The relay forgets an ID five minutes after it last heard it and keeps only the count,
   which the Tarane website shows.
-- **Updates** (on by default; Settings, "Check for updates automatically"): once a day the app asks
-  GitHub (`api.github.com`) for Tarane's latest release, and downloads it from `github.com` when you
-  choose to update.
+- **Updates** (on by default in builds with an in-app updater): when you open or return to Tarane,
+  it asks GitHub (`api.github.com`) for the latest release if the last successful check was at least
+  an hour ago or it has never received an answer. It downloads the release from `github.com` when
+  you choose to update. Turn off automatic checks in Settings, About.
 - **Google Drive** (`googleapis.com`), only after you connect it in Settings, Sync: your play
   history and Jams (what Replay, History and Jam stats are made from) and the listening sessions you
   save as playlists, in Tarane's hidden folder in your own Drive, so your other phones have them too.
@@ -48,15 +49,15 @@ below, and only for the features that need them.
   account, about once a day, so it comes back when you install Tarane on a new or reset phone.
   Tarane never sees the backup. Your sign-in, settings and downloads are left out.
 
-The Tarane website (`tarane.gettarane.workers.dev`) is static. It asks the relay for the live counts
-and GitHub for the latest release, and sets no cookies.
+The Tarane website (`tarane.gettarane.workers.dev`) sets no cookies. Your browser asks the relay
+for live counts. The website's server fetches release details and downloads from GitHub.
 
 ## Contact
 
 Questions about privacy, or a request to delete your entry from the sign-up list:
 [alenboshdev@gmail.com](mailto:alenboshdev@gmail.com).
 
-### Optional AI features
+### Optional AI features (beta)
 
 AI features are off by default and use API keys you supply. Tarane stores those keys in
 its Android secret store and sends each key only to its provider. Testing a key sends a
