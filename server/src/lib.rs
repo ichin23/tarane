@@ -53,8 +53,24 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if !upgrade.eq_ignore_ascii_case("websocket") {
         return Response::error("expected a websocket upgrade", 426);
     }
+    if let Some(origin) = req.headers().get("Origin")? {
+        if !allowed_web_origin(&origin) {
+            return Response::error("unauthorized origin", 403);
+        }
+    }
     let stub = env.durable_object("ROOMS")?.id_from_name(&code)?.get_stub()?;
     stub.fetch_with_request(req).await
+}
+
+fn allowed_web_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "https://tarane.gettarane.workers.dev"
+            | "https://tarane.app"
+            | "https://gettarane.com"
+            | "https://www.gettarane.com"
+    ) || origin.starts_with("http://localhost:")
+        || origin.starts_with("http://127.0.0.1:")
 }
 
 /// Room-wide settings, kept in storage under "meta".

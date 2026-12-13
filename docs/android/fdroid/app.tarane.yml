@@ -1,36 +1,35 @@
-# Build recipe for F-Droid: it goes in fdroiddata as metadata/app.tarane.yml
-# (https://gitlab.com/fdroid/fdroiddata). See ../FDROID.md.
+AntiFeatures:
+  NonFreeNet:
+    en-US: Plays music and podcasts from YouTube Music. Optional features use Spotify, Last.fm, ListenBrainz and other online services.
+  Tracking:
+    en-US: Signing in with Google sends the account's email address, name and YouTube handle to the developer's sign-up list.
+
 Categories:
   - Multimedia
+
 License: GPL-3.0-only
 AuthorName: manish0467
 AuthorEmail: alenboshdev@gmail.com
+WebSite: https://tarane.gettarane.workers.dev
 SourceCode: https://github.com/manish0467/tarane
 IssueTracker: https://github.com/manish0467/tarane/issues
 Changelog: https://github.com/manish0467/tarane/releases
 
 AutoName: Tarane
 
-AntiFeatures:
-  NonFreeNet:
-    en-US: Plays music from YouTube Music. Optional features use Spotify, Last.fm and other online services.
-  Tracking:
-    en-US: Signing in with Google sends the account's email address, name and YouTube handle to the developer's sign-up list.
-
 RepoType: git
 Repo: https://github.com/manish0467/tarane.git
 
 Builds:
-  - versionName: 1.0.2
-    versionCode: 1000002
-    commit: ee86e527361bbacc6f67b8f942298b85c4b2df67
+  - versionName: 1.2.0
+    versionCode: 1002000
+    commit: 3690170a8956480f232db17e74624627e3517055
     subdir: android/app
     sudo:
       - apt-get update
       - apt-get install -y gcc libc-dev rustup
     gradle:
       - yes
-    # -Pfdroid: no self-updater, and one unsigned universal APK (app-release-unsigned.apk).
     gradleprops:
       - fdroid
     build:
@@ -41,7 +40,6 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
-# Cargo.toml carries both: `version` and, under [workspace.metadata.android], `version-code`.
 UpdateCheckData: Cargo.toml|(?m)^version-code = (\d+)|.|(?m)^version = "([\d.]+)"
-CurrentVersion: 1.0.2
-CurrentVersionCode: 1000002
+CurrentVersion: 1.2.0
+CurrentVersionCode: 1002000

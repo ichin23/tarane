@@ -27,6 +27,16 @@ and the GitHub APKs can't update each other: someone switching has to uninstall 
 3. After that, new tags are picked up on their own: F-Droid reads `version` and `version-code`
    from `Cargo.toml` at each new `vX.Y.Z` tag.
 
+## Reproducible builds
+
+- `android/app/build.gradle.kts` sets `dependenciesInfo { includeInApk = false; includeInBundle = false }` and enables deterministic archive timestamps and file ordering (`isPreserveFileTimestamps = false`, `isReproducibleFileOrder = true`).
+- `android/core-bridge/build-rust.sh` sets `--remap-path-prefix` for the repo, Cargo, Rustup, and NDK paths plus `-C link-arg=-Wl,--build-id=none` so `libytm_ffi.so` does not embed machine-specific paths or build IDs.
+- To verify a clean F-Droid build locally:
+  ```sh
+  cd android && ./gradlew assembleRelease -Pfdroid
+  ```
+- When ready to enable F-Droid **Reproducible Builds** with your own signing key (`AllowedAPKSigningKeys` + `Binaries:`), publish a release whose universal APK is built with identical flags (note: `-Pfdroid` disables `BuildConfig.SELF_UPDATE`, so to match an upstream signed APK byte-for-byte, either publish a separate `-Pfdroid` signed APK asset in GitHub Releases or omit `Binaries:` and let F-Droid sign it).
+
 ## Anti-features F-Droid will show
 
 - **NonFreeNet:** the app depends on YouTube Music, and optional features on other services.

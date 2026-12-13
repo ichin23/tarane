@@ -36,10 +36,10 @@ about what you play or search is sent.
 ## Install
 
 Download the APK from the [latest release](https://github.com/manish0467/tarane/releases/latest)
-(`android-universal` works on every phone; `arm64-v8a` is smaller and fits most). Android 8.0 or newer.
+(`android-universal` works on every phone; `arm64-v8a` is smaller and fits most), or get automatic updates with
+[Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/manish0467/tarane). Android 8.0 or newer.
 
-Every release is signed with the same key, so an update installs over the app you have. Its
-SHA-256 certificate fingerprint is:
+Every release is signed with the same key, so an update installs over the app you have. Verify downloads with `SHA256SUMS.txt` on the release page; the signing certificate SHA-256 fingerprint is:
 
 ```
 C3:F1:1E:13:70:0B:02:91:96:A3:88:D5:3D:C4:CC:CE:15:69:6B:95:34:7C:F3:E1:60:1E:F6:43:53:E9:98:71
@@ -92,6 +92,6 @@ contributors, whose Rust core, translations and Android work it continues. Also:
 
 Tarane isn't made by, or connected with, YouTube or Google.
 
-## License
+## License & Brand
 
-[GPL-3.0](LICENSE), like ytm-rs.
+Source code is licensed under [GPL-3.0](LICENSE) (see [NOTICE](NOTICE)), like ytm-rs. The **Tarane** and **Tansen** names, icon, and `app.tarane` identity are covered by [TRADEMARK.md](TRADEMARK.md).

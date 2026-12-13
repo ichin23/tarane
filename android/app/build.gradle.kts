@@ -61,6 +61,10 @@ android {
         manifestPlaceholders += driveClient("tarane.driveClientId")
     }
     buildFeatures { buildConfig = true }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     signingConfigs {
         if (hasReleaseKey) create("distribution") {
             storeFile = rootProject.file(checkNotNull(releaseSigning[0]))
@@ -99,6 +103,11 @@ android {
             isUniversalApk = true
         }
     }
+}
+
+tasks.withType<org.gradle.api.tasks.bundling.AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
 }
 
 androidComponents {

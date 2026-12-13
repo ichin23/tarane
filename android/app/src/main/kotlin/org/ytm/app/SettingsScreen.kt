@@ -273,12 +273,22 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                 }
             }
             section("About") {
-                setting("Tarane", "Version GPL-3.0") {
+                setting("Tarane", "Version GPL-3.0 author manish0467 attribution") {
                     val version = remember(context) {
                         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
                     }
-                    SettingAction("Tarane", "Version $version · GPL-3.0") {}
+                    SettingAction("Tarane", "Version $version · by manish0467 · GPL-3.0") {
+                        openLink(TARANE_SOURCE_URL)
+                    }
                 }
+                setting("Build verification", "Signing certificate unofficial build official release") {
+                    val fingerprint = remember(context) { context.signingCertificateSha256() }
+                    val provenance = remember(context) { context.buildProvenance() }
+                    SettingAction("Build verification", provenance.summary(fingerprint)) {
+                        if (provenance == BuildProvenance.UNOFFICIAL) openLink(TARANE_SOURCE_URL)
+                    }
+                }
+                action("Source code", "GPL-3.0 on GitHub") { openLink(TARANE_SOURCE_URL) }
                 action("Website") { openLink(TARANE_WEBSITE) }
                 action("Share app") { share(context, "Tarane", TARANE_WEBSITE) }
                 action("Privacy policy") { openLink("${TARANE_WEBSITE}privacy/") }
