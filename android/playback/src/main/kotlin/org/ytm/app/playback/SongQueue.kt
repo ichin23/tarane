@@ -110,6 +110,7 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
     private var repeat = Player.REPEAT_MODE_OFF
     private var fillGeneration = 0L
     private var filling = false
+    private val history = PlaybackHistory<MediaItem> { it.videoId }
 
     private val guest get() = JamControls.status.value.guest
     /** The song autoplay last started a radio from, so it asks once per song. */
@@ -121,7 +122,12 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED,
                         Player.EVENT_TIMELINE_CHANGED)) autoplay()
-                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)) rememberPosition()
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)) {
+                    if (player.isPlaying && JamControls.status.value.code == null) {
+                        player.currentMediaItem?.let(history::played)
+                    }
+                    rememberPosition()
+                }
             }
         })
     }
@@ -144,7 +150,6 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
         if (engine.currentMediaItemIndex < engine.mediaItemCount - 2) return
         val seed = engine.currentMediaItem?.videoId ?: return
         if (seed == autoplaySeed) return
-        autoplaySeed = seed
         startRadio(seed)
     }
 
@@ -175,13 +180,40 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
     override fun handleStop(): ListenableFuture<*> = if (!guest) super.handleStop() else handleSetPlayWhenReady(false)
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        if (!guest) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        if (!guest) {
+            if (JamControls.status.value.code == null &&
+                (seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS || seekCommand == Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
+                seekToPreviouslyPlayed()
+                return Futures.immediateVoidFuture()
+            }
+            return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        }
         return request(when (seekCommand) {
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> JamAction.Skip
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> JamAction.Previous
             Player.COMMAND_SEEK_TO_MEDIA_ITEM -> JamAction.Jump(mediaItemIndex.toUInt())
             else -> JamAction.Seek(positionMs.coerceAtLeast(0).toULong())
         })
+    }
+
+    private fun seekToPreviouslyPlayed() {
+        val current = engine.currentMediaItem ?: return
+        val offline = music.playableOffline.value
+        val previous = history.previous(current) { !hidden(it) && (offline == null || it.videoId in offline) }
+        if (previous == null) {
+            if (engine.isCurrentMediaItemSeekable) engine.seekTo(0)
+            return
+        }
+        val index = engine.currentMediaItemIndex
+        // Put a replay immediately before the current track so Next returns to it.
+        if (index == 0 || engine.getMediaItemAt(index - 1).mediaId != previous.mediaId) {
+            val replay = previous.buildUpon().setMediaId("${previous.videoId}/${UUID.randomUUID()}").build()
+            engine.addMediaItem(index, replay)
+            engine.seekToDefaultPosition(index)
+        } else {
+            engine.seekToDefaultPosition(index - 1)
+        }
+        if (engine.playbackState == Player.STATE_IDLE) engine.prepare()
     }
 
     override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> =
@@ -302,7 +334,8 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
     }
 
     override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
-        val selected = mediaItems.getOrNull(startIndex)
+        val radioSeed = mediaItems.singleOrNull()?.takeIf { it.mediaMetadata.extras?.getBoolean("radio") == true }
+        val selected = radioSeed ?: mediaItems.getOrNull(startIndex)
         if (guest) {
             val track = (selected ?: mediaItems.firstOrNull())?.jamTrack() ?: return Futures.immediateVoidFuture()
             return request(if (track.id == engine.currentMediaItem?.videoId) JamAction.Toggle else JamAction.Add(track))
@@ -318,18 +351,19 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
         val id = mediaItems.firstOrNull()?.mediaMetadata?.extras?.getString("playlist")
         filling = id != null
         applyRepeat()
-        val radio = mediaItems.singleOrNull()?.mediaMetadata?.extras?.getBoolean("radio") == true
-        val keepShuffle = original != null && !radio
+        val keepShuffle = original != null && radioSeed == null
         original = null
+        // A radio is explicitly requested, so autoplay must leave this seed to that request.
+        if (radioSeed != null) autoplaySeed = radioSeed.videoId
         val pendingGuests = JamControls.waitingGuestSongs().filterNot { hidden(it) || it.videoId == selected?.videoId }
-        if (radio && mediaItems.single().videoId == engine.currentMediaItem?.videoId) {
+        if (radioSeed != null && radioSeed.videoId == engine.currentMediaItem?.videoId) {
             // A radio from the song playing: the session starts from it.
             ListeningTrail.reset(engine.currentMediaItem?.toTrack())
             engine.removeMediaItems(engine.currentMediaItemIndex + 1, engine.mediaItemCount)
             engine.removeMediaItems(0, engine.currentMediaItemIndex)
             engine.addMediaItems(pendingGuests)
             invalidateState()
-            startRadio(mediaItems.single().videoId)
+            startRadio(radioSeed.videoId)
             return Futures.immediateVoidFuture()
         }
         // Something new to play: a new listening session.
@@ -339,7 +373,7 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
         }
         val result = super.handleSetMediaItems(withGuests, visibleStart, startPositionMs)
         if (keepShuffle) handleSetShuffleModeEnabled(true)
-        if (radio) startRadio(mediaItems.single().videoId)
+        if (radioSeed != null) startRadio(radioSeed.videoId)
         if (id != null) paging = scope.launch {
             try { fill(id, mediaItems.map { it.videoId }, selected?.mediaMetadata?.extras?.getString("playlistKey")) }
             finally {
@@ -356,9 +390,11 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
     }
 
     private fun startRadio(seed: String) {
+        autoplaySeed = seed
         paging = scope.launch {
             try {
                 val songs = music.client().moreQuickPicks(seed)
+                ensureActive()
                 val seen = items().map { it.videoId }.toMutableSet()
                 append(songs.filter { seen.add(it.id) }.map { it.asMediaItem() }.filterNot(::left))
             } catch (e: CancellationException) { throw e }

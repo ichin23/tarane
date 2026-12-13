@@ -504,7 +504,7 @@ private fun ChatMessage(turn: ChatTurn, model: PlayerModel, openHelp: (String) -
             if (turn.matches.isNotEmpty()) {
                 val tracks = turn.matches.map { it.track }
                 turn.matches.forEachIndexed { index, match ->
-                    TrackRow(tracks, index)
+                    TrackRow(tracks, index, radioOnTap = true)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(match.reason, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = glass.inkDim)
                         GlassIconButton(Icons.AutoMirrored.Filled.QueueMusic, "Add ${match.track.title} to queue", size = 36.dp) {

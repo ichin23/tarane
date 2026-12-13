@@ -208,6 +208,7 @@ interface SongActions {
     }
     fun enqueue(track: Track, next: Boolean)
     fun radio(track: Track)
+    fun tapRadio(track: Track) = radio(track)
     fun download(tracks: List<Track>, playlist: String? = null)
     /** Takes a downloaded song off the phone. */
     fun removeDownload(track: Track) {}
@@ -410,6 +411,7 @@ fun TrackRow(
     swipeToLike: Boolean = false,
     swipeToRemove: (() -> Unit)? = null,
     playlistKey: String? = null,
+    radioOnTap: Boolean = false,
 ) {
     val track = songs[index]
     val actions = LocalSongActions.current
@@ -424,6 +426,7 @@ fun TrackRow(
             unavailable -> android.widget.Toast.makeText(context, "Not on this phone. It plays once you're back online.",
                 android.widget.Toast.LENGTH_SHORT).show()
             playlistKey != null -> actions.playPlaylist(songs, index, playlistKey, playlist, toggle = true)
+            radioOnTap -> actions.tapRadio(track)
             else -> actions.tap(songs, index, playlist)
         }
     }
@@ -491,6 +494,7 @@ fun CardShelf(
     allCards: List<Card>,
     onTarget: (Target) -> Unit,
     onManage: ((Card) -> Unit)? = null,
+    radioOnTap: Boolean = false,
     header: @Composable () -> Unit = { SectionHeader(title) },
 ) {
     val hideExplicit = LocalHideExplicit.current
@@ -519,7 +523,13 @@ fun CardShelf(
                 val playing = song != null && song.id == LocalNowPlayingId.current
                 Column(
                     Modifier.width(Dimens.cardArt)
-                        .pressable { if (songIndices[index] >= 0) actions.tap(songs, songIndices[index]) else onTarget(card.target) },
+                        .pressable {
+                            when {
+                                song == null -> onTarget(card.target)
+                                radioOnTap -> actions.tapRadio(song)
+                                else -> actions.tap(songs, songIndices[index])
+                            }
+                        },
                     horizontalAlignment = if (card.round) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
                     Box {

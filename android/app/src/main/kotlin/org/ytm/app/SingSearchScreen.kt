@@ -246,7 +246,7 @@ internal fun SingSearchScreen(music: MusicRepository, model: PlayerModel, close:
         val tracks = hits.map { it.track }
         items(hits.size, key = { hits[it].track.id }) { index ->
             Column {
-                TrackRow(tracks, index)
+                TrackRow(tracks, index, radioOnTap = true)
                 hits[index].line?.let {
                     Text(it, Modifier.padding(start = Dimens.gutter + Dimens.rowArt + Dimens.gap, end = Dimens.gutter, bottom = 6.dp),
                         style = MaterialTheme.typography.bodySmall, color = glass.inkDim)

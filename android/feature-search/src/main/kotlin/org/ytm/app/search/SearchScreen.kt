@@ -335,7 +335,7 @@ fun SearchScreen(
                         }
                     }
                     if (suggestions.value.hits.isNotEmpty()) item {
-                        CardShelf("Top suggestions", suggestions.value.hits, onTarget)
+                        CardShelf("Top suggestions", suggestions.value.hits, onTarget, radioOnTap = true)
                     }
                 }
                 null -> if (state.query.isBlank()) {
@@ -370,15 +370,19 @@ private fun androidx.compose.foundation.lazy.LazyListScope.offlineResults(query:
     item { MessageRow("You're offline. Search looks through the songs on this phone until you're back.") }
     when {
         onPhone.isEmpty() -> item { MessageRow("No songs on this phone yet. Download some, or play them to the end, and they'll play offline.") }
-        query.isBlank() -> onPhoneSongs(onPhone, "Songs on this phone · ${onPhone.size}")
+        query.isBlank() -> onPhoneSongs(onPhone, "Songs on this phone · ${onPhone.size}", radioOnTap = false)
         matches.isEmpty() -> item { MessageRow("Nothing on this phone matches “${query.trim()}”.") }
         else -> onPhoneSongs(matches)
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.onPhoneSongs(songs: List<Track>, title: String = "On this phone") {
+private fun androidx.compose.foundation.lazy.LazyListScope.onPhoneSongs(
+    songs: List<Track>,
+    title: String = "On this phone",
+    radioOnTap: Boolean = true,
+) {
     item { SectionTitle(title) }
-    items(songs.size, key = { "phone-" + songs[it].id }) { TrackRow(songs, it) }
+    items(songs.size, key = { "phone-" + songs[it].id }) { TrackRow(songs, it, radioOnTap = radioOnTap) }
 }
 
 /**
@@ -476,7 +480,9 @@ private fun androidx.compose.foundation.lazy.LazyListScope.results(
                 val visible = list.visibleSongIndices(hideExplicit)
                 val shown = if (filter == Filter.ALL) visible.take(PREVIEW) else visible
                 androidx.compose.foundation.layout.Column {
-                    shown.forEach { index -> TrackRow(list, index) }
+                    shown.forEach { index ->
+                        TrackRow(list, index, radioOnTap = kind == Filter.SONGS || list[index].musicVideo)
+                    }
                     if (filter == Filter.ALL && visible.size > PREVIEW) {
                         TextButton(onClick = { model.filter(kind) }, modifier = Modifier.padding(start = Dimens.gap)) {
                             Text("Show all ${kind.title.lowercase()}")
@@ -557,7 +563,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.lyricsResults(
                 val hideExplicit = LocalHideExplicit.current
                 androidx.compose.foundation.layout.Column {
                     tracks.visibleSongIndices(hideExplicit).forEach { index ->
-                        TrackRow(tracks, index)
+                        TrackRow(tracks, index, radioOnTap = true)
                         hits[index].line?.let { line ->
                             Text("“$line”", Modifier.padding(start = Dimens.gutter + 64.dp, end = Dimens.gutter, bottom = 10.dp),
                                 style = MaterialTheme.typography.bodyMedium.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
@@ -648,7 +654,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.topResult(
             else -> ""
         }
         val subtitle = if (shown != null) "$label · " + shown.artists.joinToString { it.name } else card?.subtitle.orEmpty()
-        val open = { if (shown != null) actions.tap(listOf(shown), 0) else card?.let { onTarget(it.target) } }
+        val open = {
+            when {
+                shown == null -> card?.let { onTarget(it.target) }
+                kind == Filter.SONGS || shown.musicVideo -> actions.tapRadio(shown)
+                else -> actions.tap(listOf(shown), 0)
+            }
+        }
         Column(Modifier.padding(horizontal = Dimens.gutter, vertical = 8.dp)) {
             SectionHeaderInline("Top result")
             Row(
@@ -685,7 +697,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.scopedResults(found: 
     }
     if (found.tracks.isNotEmpty()) {
         item { SectionHeader("Songs") }
-        items(found.tracks.indices.toList()) { index -> TrackRow(found.tracks, index) }
+        items(found.tracks.indices.toList()) { index -> TrackRow(found.tracks, index, radioOnTap = true) }
     }
     if (found.episodes.isNotEmpty()) {
         item { SectionHeader("Episodes") }

@@ -552,15 +552,23 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         playlistEdit.value = SongPlaylistEdit.Remove(track, playlistId, setId)
     }
 
-    private fun toggles(songs: List<Track>, index: Int): Boolean {
+    private fun toggles(songs: List<Track>, index: Int): Boolean = toggles(songs.getOrNull(index))
+
+    private fun toggles(track: Track?): Boolean {
         // A swiped-away song isn't shown as playing, so a tap on it starts it like any other.
         val playingId = state.value.current?.takeUnless { dismissed.value }?.mediaId?.substringBefore('/')
-        return settings.current.tapToToggle && playingId != null && songs.getOrNull(index)?.id == playingId
+        return settings.current.tapToToggle && playingId != null && track?.id == playingId
     }
 
     override fun tap(songs: List<Track>, index: Int, playlist: String?) {
         if (toggles(songs, index)) toggle()
         else play(songs, index, playlist)
+    }
+
+    override fun tapRadio(track: Track) {
+        if (toggles(track)) toggle()
+        else if (jam.value.guest || !music.isOnline.value) play(listOf(track), 0)
+        else radio(track)
     }
 
     fun lyricsTranslate(on: Boolean) = viewModelScope.launch { settings.lyricsTranslate(on) }
