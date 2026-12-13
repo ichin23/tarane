@@ -83,6 +83,7 @@ Release signing and publishing: [docs/android/RELEASE.md](docs/android/RELEASE.m
 Tarane is built on [ytm-rs](https://github.com/grapedjuice/ytm-rs) by grapedjuice and its
 contributors, whose Rust core, translations and Android work it continues. Also:
 
+- [Pedro Manoel (@ichin23)](https://github.com/ichin23) added opt-in YouTube watch history on Android and improved its handling of account checks, opt-out, and retries.
 - Signed-in stream URLs are decoded with yt-dlp's [EJS](https://github.com/yt-dlp/ejs) solver running in QuickJS.
 - Synced lyrics come from [Better Lyrics](https://github.com/better-lyrics).
 - Word meanings come from [Wiktionary](https://www.wiktionary.org/) (CC BY-SA 4.0), through the [Free Dictionary API](https://freedictionaryapi.com/).

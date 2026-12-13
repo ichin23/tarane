@@ -1,7 +1,6 @@
-• Save playlists with an animated checkmark. Tap it to remove them.
-• Opt in to YouTube watch history for more personalized recommendations.
-• Recover refused streams and downloads. Reopen cached lyrics offline.
-• Resume playlists and sessions, export CSV or JSON, and back up settings.
-• Select multiple songs in Up next. Set Jam guest limits and keep guest picks.
-• Pin favorites to Home and hide or restore sections.
-• Link Spotify imports and sync new songs on demand.
+• Tighter lyric sync and clearer Translate and Song meaning controls.
+• Opt-in YouTube watch history, contributed by Pedro Manoel (@ichin23).
+• Save playlists with a checkmark. Resume playlists and sessions, export CSV or JSON, and back up settings.
+• Retry blocked streams and downloads. Read cached lyrics offline.
+• Select songs in Up next, limit Jam guests, and keep their picks.
+• Pin favorites and hide or restore Home sections. Sync new songs from linked Spotify imports.

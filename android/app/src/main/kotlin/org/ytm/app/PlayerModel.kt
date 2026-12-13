@@ -43,6 +43,7 @@ internal data class Playing(
     val duration: Long = 0,
     val failed: Boolean = false,
     val position: Long = 0,
+    val advancing: Boolean = false,
 ) {
     val current get() = queue.getOrNull(index)
 }
@@ -102,7 +103,6 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
                 if (id == null) return@collectLatest
                 if (lyricsState.value?.let { it.first == id && it.second is LoadState.Ready } == true) return@collectLatest
                 lyricsState.value = id to LoadState.Loading
-                kotlinx.coroutines.delay(300)
                 lyricsState.value = id to load { music.client().lyrics(id) }
             }
         }
@@ -136,7 +136,8 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         val p = player ?: return
         val playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null
         mutable.value = Playing(List(p.mediaItemCount, p::getMediaItemAt), p.currentMediaItemIndex,
-            playing, p.shuffleModeEnabled, p.repeatMode, p.duration.coerceAtLeast(0), p.playerError != null, position())
+            playing, p.shuffleModeEnabled, p.repeatMode, p.duration.coerceAtLeast(0), p.playerError != null,
+            position(), advancing = p.isPlaying)
         // Playing again, from wherever it was started, brings the mini player back.
         if (playing) dismissedState.value = false
     }

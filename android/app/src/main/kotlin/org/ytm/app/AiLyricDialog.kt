@@ -1,5 +1,6 @@
 package org.ytm.app
 
+import androidx.activity.compose.BackHandler
 import org.ytm.app.core.aiMessage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.ytm.app.core.Dimens
 import org.ytm.app.core.GlassIconButton
@@ -55,18 +58,33 @@ internal fun AiLyricDialog(question: LyricQuestion, request: suspend () -> AiExp
 }
 
 @Composable
-internal fun SongMeaningPanel(request: suspend () -> AiExplanation, close: () -> Unit) {
+internal fun SongMeaningPanel(song: String, request: suspend () -> AiExplanation, close: () -> Unit) {
     val glass = LocalGlass.current
-    val result = rememberExplanation(Unit, request)
-    Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Song meaning", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = glass.ink)
-            GlassIconButton(Icons.Filled.Close, "Close song meaning", size = 40.dp, onClick = close)
+    var attempt by remember { mutableStateOf(0) }
+    val result = rememberExplanation(attempt, request)
+    BackHandler(onBack = close)
+    Column(Modifier.fillMaxSize().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(aiLyricsText("song"), style = MaterialTheme.typography.titleLarge, color = glass.ink)
+                if (song.isNotBlank()) Text(song, style = MaterialTheme.typography.bodyMedium,
+                    color = glass.inkDim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            GlassIconButton(Icons.Filled.Close, "Close song meaning", size = 48.dp, onClick = close)
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             Column(Modifier.fillMaxWidth().glassFill(Shapes.card).padding(Dimens.gutter),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExplanationBody(result)
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (result == LoadState.Loading) {
+                    Text(aiLyricsText("loading"), style = MaterialTheme.typography.bodyMedium, color = glass.ink)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    ExplanationBody(result)
+                    if (result is LoadState.Failed || (result as? LoadState.Ready)?.value is AiExplanation.Failed) {
+                        TextButton(onClick = { attempt++ }) { Text("Try again") }
+                    }
+                }
             }
         }
     }

@@ -28,7 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
@@ -82,6 +85,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import org.ytm.app.core.LocalGlass
+import org.ytm.app.core.LoadState
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Bedtime
@@ -351,10 +355,26 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
         return@NowPlayingTheme
     }
     val id = song.mediaId.substringBefore('/')
+    val lyricSong = listOfNotNull(song.mediaMetadata.title, song.mediaMetadata.artist).joinToString(" · ")
     val showingWords = covering && (mode != PlayerMode.QUEUE || fullLyrics || cardLine != null)
     DisposableEffect(model, showingWords) {
         model.showLyrics(showingWords)
         onDispose { model.showLyrics(false) }
+    }
+    val response by model.lyrics.collectAsStateWithLifecycle()
+    val lyricAddOns = rememberLyricsAddOns(model)
+    val syncedLyrics = (response?.takeIf { it.first == id }?.second as? LoadState.Ready)
+        ?.value?.lines?.isNotEmpty() == true
+    val lyricPosition = remember(song.mediaId) { mutableLongStateOf(model.position()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(song.mediaId, showingWords, syncedLyrics, state.advancing, state.position, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            lyricPosition.longValue = model.position()
+            if (showingWords && syncedLyrics && state.advancing) {
+                // Both line changes and karaoke use Media3's clock, including seeks and playback speed.
+                while (true) withFrameNanos { lyricPosition.longValue = model.position() }
+            }
+        }
     }
     val revision by model.accountRevision.collectAsStateWithLifecycle()
     var liked by remember(id, revision) { mutableStateOf(false) }
@@ -533,8 +553,6 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
         }
         // The title opens its album and the artist their page, closing the player first.
         val openArtist = artistId?.let { { close(); openTarget(Target.Artist(it)) } }
-        val response by model.lyrics.collectAsStateWithLifecycle()
-        val lyricAddOns = rememberLyricsAddOns(model)
         // The cover's view and the lyrics or queue panel share this space; [panel] moves
         // between them while the cover layer shrinks into the panel's header and back.
         Box(Modifier.weight(1f).fillMaxWidth().nestedScroll(sheet.nestedScroll)) {
@@ -577,7 +595,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         },
                 )
                 // The line being sung, between the cover and the title; tap for all the lyrics.
-                LyricPreview(id, response, position, Modifier.padding(top = 18.dp)) { mode = PlayerMode.LYRICS }
+                LyricPreview(id, response, lyricPosition, Modifier.padding(top = 18.dp)) { mode = PlayerMode.LYRICS }
                 Spacer(Modifier.weight(1f))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -622,11 +640,11 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         tint = if (liked) glass.glow else null, onClick = like)
                 }
                 // Between lyrics and the queue the cover stays put and only the content swaps.
-                Crossfade(panelKind, Modifier.weight(1f).fillMaxWidth().fadeEdges().nestedScroll(lyricsScroll), tween(Motion.STANDARD), label = "panel") { shown ->
-                    if (shown == PlayerMode.LYRICS) LyricsContent(id, response, position, song.mediaMetadata.title?.toString().orEmpty() + " · " + song.mediaMetadata.artist?.toString().orEmpty(), playing = state.playing, togglePlay = model::toggle, addOns = lyricAddOns, card = { cardLine = it }) {
+                Crossfade(panelKind, Modifier.weight(1f).fillMaxWidth().nestedScroll(lyricsScroll), tween(Motion.STANDARD), label = "panel") { shown ->
+                    if (shown == PlayerMode.LYRICS) LyricsContent(id, response, lyricPosition, lyricSong, playing = state.playing, togglePlay = model::toggle, addOns = lyricAddOns, card = { cardLine = it }) {
                         position = it
                         model.seek(it)
-                    } else InlineQueue(model, state)
+                    } else Box(Modifier.fillMaxSize().fadeEdges()) { InlineQueue(model, state) }
                 }
             }
         }
@@ -747,10 +765,8 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         if (state.playing) "Pause" else "Play", size = 40.dp) { tick(); model.toggle() }
                     GlassIconButton(Icons.Filled.CloseFullscreen, "Close full-screen lyrics", size = 40.dp) { fullLyrics = false }
                 }
-                val response by model.lyrics.collectAsStateWithLifecycle()
-                val lyricAddOns = rememberLyricsAddOns(model)
-                Box(Modifier.weight(1f).fadeEdges()) {
-                    LyricsContent(id, response, position, song.mediaMetadata.title?.toString().orEmpty() + " · " + song.mediaMetadata.artist?.toString().orEmpty(), playing = state.playing, togglePlay = model::toggle, addOns = lyricAddOns, card = { cardLine = it }) {
+                Box(Modifier.weight(1f)) {
+                    LyricsContent(id, response, lyricPosition, lyricSong, playing = state.playing, togglePlay = model::toggle, addOns = lyricAddOns, card = { cardLine = it }) {
                         position = it
                         model.seek(it)
                     }
