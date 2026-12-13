@@ -8,9 +8,10 @@ below, and only for the features that need them.
   downloads, and your library, likes and playlists. Your sign-in itself stays on your phone.
   When signed in, Tarane can also report songs you play to your YouTube watch history (off by
   default; Settings, "YouTube watch history").
-- **Tarane's sign-up list** (on Neon, `neon.tech`), each time you sign in with Google: the
+- **Tarane's sign-up list** (on Neon, `neon.tech`), when you sign in with Google: the
   account's email address, name and YouTube handle, and the app's version, so Tarane's developer
-  knows who uses it. Nothing about what you play or search is sent. To have your entry deleted,
+  knows who uses it. The phone remembers the last recorded email and app version to skip duplicate
+  requests. Nothing about what you play or search is sent. To have your entry deleted,
   email [alenboshdev@gmail.com](mailto:alenboshdev@gmail.com).
 - **MusicBrainz** (`musicbrainz.org`), when you choose Soundtracks in Search, or open About this
   song: the name you searched for, or the song's title and artist, to find official soundtrack
@@ -31,14 +32,15 @@ below, and only for the features that need them.
   whether your phone is on a call (only that: not who with), so the room can pause or carry on. No
   music and no account details. A room's data is deleted when it ends; the relay keeps only counts of
   rooms and people.
-- **Listening now**, always while music plays: the app tells the same relay about every two
-  minutes, under a random ID made up each time playback starts, and says when it stops. Nothing else
-  is sent. The relay forgets an ID five minutes after it last heard it and keeps only the count,
-  which the Tarane website shows.
+- **Listening now**, while music plays: the app tells the same relay about every four
+  minutes, under a random ID made up by the app, and says when playback stops. Nothing else
+  is sent. The relay keeps active IDs in memory and expires them after ten minutes without a ping.
+  It stores aggregate peak counts, and the Tarane website shows the current count.
 - **Updates** (on by default in builds with an in-app updater): when you open or return to Tarane,
-  it asks GitHub (`api.github.com`) for the latest release if the last successful check was at least
-  an hour ago or it has never received an answer. It downloads the release from `github.com` when
-  you choose to update. Turn off automatic checks in Settings, About.
+  it checks the Tarane website for the latest release if the last successful check was at least
+  12 hours ago or it has never received an answer. If the website check fails, it asks GitHub
+  (`api.github.com`). It downloads the release from `github.com` when you choose to update.
+  Turn off automatic checks in Settings, About.
 - **Google Drive** (`googleapis.com`), only after you connect it in Settings, Sync: your play
   history and Jams (what Replay, History and Jam stats are made from) and the listening sessions you
   save as playlists, in Tarane's hidden folder in your own Drive, so your other phones have them too.

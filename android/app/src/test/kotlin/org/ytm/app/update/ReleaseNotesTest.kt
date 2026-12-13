@@ -35,6 +35,36 @@ class ReleaseNotesTest {
     @Test
     fun an_unclosed_bold_marker_stays_as_written() {
         assertEquals(listOf(NoteRun("2 **3")), runs("2 **3"))
+        assertEquals(listOf(NoteRun("use `foo")), runs("use `foo"))
         assertEquals(emptyList<NoteBlock>(), parseNotes("  \n"))
+    }
+
+    @Test
+    fun inline_code_and_https_images_are_parsed() {
+        val notes = """
+            ![Release banner](https://example.com/banner.png)
+            # Hotfix
+            Use `tarane-1.0.8.apk` on **arm64-v8a** or `universal`.
+            ![Ignored](http://insecure.example.com/img.png)
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                NoteBlock.Image("Release banner", "https://example.com/banner.png"),
+                NoteBlock.Heading("Hotfix"),
+                NoteBlock.Paragraph(
+                    listOf(
+                        NoteRun("Use "),
+                        NoteRun("tarane-1.0.8.apk", code = true),
+                        NoteRun(" on "),
+                        NoteRun("arm64-v8a", bold = true),
+                        NoteRun(" or "),
+                        NoteRun("universal", code = true),
+                        NoteRun("."),
+                    ),
+                ),
+                NoteBlock.Paragraph(listOf(NoteRun("![Ignored](http://insecure.example.com/img.png)"))),
+            ),
+            parseNotes(notes),
+        )
     }
 }

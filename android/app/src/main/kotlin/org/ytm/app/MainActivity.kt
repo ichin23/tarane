@@ -256,7 +256,6 @@ private fun App(
     val appContext = LocalContext.current
     // Opening Tarane, or coming back to it, looks for an update when the last answer is a few hours old.
     LifecycleEventEffect(Lifecycle.Event.ON_START) { org.ytm.app.update.Updater.checkIfDue(appContext) }
-    org.ytm.app.update.UpdateDialog()
     val nav = rememberNavController()
     var aboutSong by remember { mutableStateOf<Track?>(null) }
     val entry by nav.currentBackStackEntryAsState()
@@ -583,6 +582,8 @@ private fun App(
                 if (immersive) Box(Modifier.fillMaxSize()) {
                     SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
                 }
+                // Floats inside the Haze box so its frosted card blurs the active screen underneath.
+                org.ytm.app.update.UpdateDialog()
             }
         }
     }

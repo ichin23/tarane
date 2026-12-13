@@ -3,14 +3,13 @@ package org.ytm.app.core
 import java.util.UUID
 
 /**
- * The "listening now" count on the Tarane website. While music plays, and the switch in Settings
- * is on (it is by default), the app tells the Jam server so about every two minutes, under a random
- * ID it makes up each time the app starts. Nothing else is sent; the server keeps only the count and
- * forgets an ID five minutes after it last heard it.
+ * The "listening now" count on the Tarane website. While music plays, the app tells the Jam
+ * server about every four minutes using a random ID. The server discards inactive IDs after
+ * ten minutes and retains aggregate counts.
  */
 object ListeningCount {
     const val URL = "https://jam.gettarane.workers.dev/listening"
-    const val INTERVAL_MS = 2 * 60 * 1000L
+    const val INTERVAL_MS = 4 * 60 * 1000L
 
     enum class Say { PLAYING, STOPPED, NOTHING }
 
