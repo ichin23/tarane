@@ -199,6 +199,9 @@ interface SongActions {
      * on and that song the one playing, pauses or resumes it. Play buttons call [play].
      */
     fun tap(songs: List<Track>, index: Int, playlist: String? = null) = play(songs, index, playlist)
+    fun playPlaylist(songs: List<Track>, index: Int, key: String, continuation: String?, toggle: Boolean = false, ordered: Boolean = false) {
+        if (toggle) tap(songs, index, continuation) else play(songs, index, continuation)
+    }
     /** Play [songs] from a random one with shuffle on. */
     fun playShuffled(songs: List<Track>, playlist: String? = null) {
         if (songs.isNotEmpty()) play(songs, songs.indices.random(), playlist)
@@ -243,6 +246,7 @@ private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = 
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            HomePinItem(track.homeCard()) { open = false }
             DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; actions.enqueue(track, true) })
             DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; actions.enqueue(track, false) })
             DropdownMenuItem(text = { Text("Start radio") }, onClick = { open = false; actions.radio(track) })
@@ -353,6 +357,7 @@ fun PlayButton(
     enabled: Boolean = true,
     single: Boolean = songs.visibleSongIndices(LocalHideExplicit.current).size == 1,
     compact: Boolean = false,
+    playlistKey: String? = null,
 ) {
     val actions = LocalSongActions.current
     val toggles = playTogglesSong(songs, index, single)
@@ -360,7 +365,8 @@ fun PlayButton(
     val label = if (pausing) "Pause" else "Play"
     val icon = if (pausing) Icons.Filled.Pause else Icons.Filled.PlayArrow
     val press = {
-        if (toggles) actions.tap(songs, index, playlist) else actions.play(songs, index, playlist)
+        if (playlistKey != null) actions.playPlaylist(songs, index, playlistKey, playlist, toggle = toggles)
+        else if (toggles) actions.tap(songs, index, playlist) else actions.play(songs, index, playlist)
     }
     if (compact) {
         GlassIconButton(icon, label, modifier, size = 48.dp, enabled = enabled,
@@ -403,6 +409,7 @@ fun TrackRow(
     toggleSelection: (() -> Unit)? = null,
     swipeToLike: Boolean = false,
     swipeToRemove: (() -> Unit)? = null,
+    playlistKey: String? = null,
 ) {
     val track = songs[index]
     val actions = LocalSongActions.current
@@ -416,6 +423,7 @@ fun TrackRow(
             selected != null -> toggleSelection?.invoke()
             unavailable -> android.widget.Toast.makeText(context, "Not on this phone. It plays once you're back online.",
                 android.widget.Toast.LENGTH_SHORT).show()
+            playlistKey != null -> actions.playPlaylist(songs, index, playlistKey, playlist, toggle = true)
             else -> actions.tap(songs, index, playlist)
         }
     }
@@ -457,13 +465,13 @@ fun TrackRow(
  * Music's quick picks: more songs on one screen than a list, without a long scroll.
  */
 @Composable
-fun QuickPicksGrid(title: String, songs: List<Track>, rows: Int = 4) {
+fun QuickPicksGrid(title: String, songs: List<Track>, rows: Int = 4, header: @Composable () -> Unit = { SectionHeader(title) }) {
     val hideExplicit = LocalHideExplicit.current
     val visible = remember(songs, hideExplicit) { songs.visibleSongIndices(hideExplicit) }
     if (visible.isEmpty()) return
     val columns = visible.chunked(rows)
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    SectionHeader(title)
+    header()
     LazyRow(
         state = state,
         flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state, androidx.compose.foundation.gestures.snapping.SnapPosition.Start),
@@ -483,6 +491,7 @@ fun CardShelf(
     allCards: List<Card>,
     onTarget: (Target) -> Unit,
     onManage: ((Card) -> Unit)? = null,
+    header: @Composable () -> Unit = { SectionHeader(title) },
 ) {
     val hideExplicit = LocalHideExplicit.current
     val cards = remember(allCards, hideExplicit) {
@@ -495,7 +504,7 @@ fun CardShelf(
     val songIndices = remember(cards) { var index = 0; cards.map { if (it.target is Target.Song) index++ else -1 } }
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
     Column {
-        SectionHeader(title)
+        header()
         LazyRow(
             state = state,
             // Settle with a card on the leading edge rather than one cut in half.
@@ -541,6 +550,15 @@ fun CardShelf(
                         if (song != null) SongMenu(song)
                         else if (manage != null) IconButton(onClick = { manage(card) }) {
                             Icon(Icons.Filled.Edit, contentDescription = "Manage ${card.title}", tint = glass.inkDim)
+                        }
+                        if (card.target is Target.Playlist && LocalHomeLayout.current != null && manage == null) {
+                            var open by remember(card.target) { mutableStateOf(false) }
+                            Box {
+                                GlassIconButton(Icons.Filled.MoreVert, "More options for ${card.title}", size = 36.dp) { open = true }
+                                DropdownMenu(open, onDismissRequest = { open = false }) {
+                                    HomePinItem(card) { open = false }
+                                }
+                            }
                         }
                     }
                 }

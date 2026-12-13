@@ -314,10 +314,14 @@ pub struct Client {
     challenge_failed: std::sync::Mutex<Option<std::time::Instant>>,
     /// The last few songs' lyrics, for replays and going back.
     recent: std::sync::Mutex<std::collections::VecDeque<(String, LyricsSet)>>,
+    disk: Option<PathBuf>,
+    disk_access: std::sync::Mutex<()>,
 }
 
 const CHALLENGE_RETRY: Duration = Duration::from_secs(15 * 60);
 const RECENT: usize = 8;
+const DISK_ENTRIES: usize = 160;
+const DISK_ENTRY_BYTES: u64 = 256 * 1024;
 
 pub struct Query<'a> {
     pub video_id: &'a str,
@@ -351,15 +355,75 @@ impl Client {
             jwt: tokio::sync::Mutex::new(cached),
             challenge_failed: Default::default(),
             recent: Default::default(),
+            disk: None,
+            disk_access: Default::default(),
         }
+    }
+
+    pub fn with_disk_cache(mut self, directory: &std::path::Path) -> Self {
+        self.disk = Some(directory.join("lyrics-v1"));
+        self
+    }
+
+    fn disk_file(&self, video_id: &str) -> Option<PathBuf> {
+        if video_id.len() != 11 || !video_id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+            return None;
+        }
+        Some(self.disk.as_ref()?.join(format!("{video_id}.json")))
+    }
+
+    /// Check before asking for song metadata, so cached lyrics also open offline.
+    pub fn cached(&self, video_id: &str) -> Option<LyricsSet> {
+        if let Some((_, lyrics)) = self.recent.lock().unwrap().iter().find(|(id, _)| id == video_id) {
+            return Some(lyrics.clone());
+        }
+        let path = self.disk_file(video_id)?;
+        let _guard = self.disk_access.lock().unwrap();
+        let mut file = std::fs::File::open(&path).ok()?;
+        if file.metadata().ok()?.len() > DISK_ENTRY_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        (&mut file).take(DISK_ENTRY_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        let set: LyricsSet = serde_json::from_slice(&bytes).ok()?;
+        let _ = file.set_modified(std::time::SystemTime::now());
+        Some(set)
+    }
+
+    fn save_cached(&self, video_id: &str, set: &LyricsSet) -> Option<()> {
+        let path = self.disk_file(video_id)?;
+        let dir = path.parent()?;
+        let bytes = serde_json::to_vec(set).ok()?;
+        if bytes.len() as u64 > DISK_ENTRY_BYTES {
+            return None;
+        }
+        let _guard = self.disk_access.lock().unwrap();
+        std::fs::create_dir_all(dir).ok()?;
+        let temp = dir.join("pending");
+        std::fs::write(&temp, bytes).ok()?;
+        std::fs::rename(temp, &path).ok()?;
+        let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
+            let path = entry.path();
+            if path.extension()?.to_str()? != "json" {
+                return None;
+            }
+            Some((entry.metadata().ok()?.modified().ok()?, path))
+        }).collect();
+        entries.sort_unstable();
+        let excess = entries.len().saturating_sub(DISK_ENTRIES);
+        for (_, path) in entries.into_iter().take(excess) {
+            let _ = std::fs::remove_file(path);
+        }
+        Some(())
     }
 
     /// Every source's lyrics for a song: the Better Lyrics stream, Unison and `youtube`
     /// (YouTube Music's own, from `ytm::lyrics`) together, then LRCLib directly if the
     /// stream brought nothing from it.
     pub async fn fetch(&self, q: &Query<'_>, youtube: impl Future<Output = anyhow::Result<Option<String>>>) -> anyhow::Result<LyricsSet> {
-        if let Some((_, l)) = self.recent.lock().unwrap().iter().find(|(id, _)| id == q.video_id) {
-            return Ok(l.clone());
+        if let Some(lyrics) = self.cached(q.video_id) {
+            return Ok(lyrics);
         }
         let (stream, unison, youtube) = tokio::join!(
             async { if self.web.is_some() { self.fetch_stream(q).await } else { Ok(vec![]) } },
@@ -392,6 +456,7 @@ impl Client {
         }
         sources.sort_by_key(|l| Provider::ALL.iter().position(|p| *p == l.provider));
         let set = LyricsSet { sources };
+        let _ = self.save_cached(q.video_id, &set);
         let mut recent = self.recent.lock().unwrap();
         if recent.len() == RECENT {
             recent.pop_front();
@@ -1552,6 +1617,19 @@ mod tests {
     fn timed(lines: &[(i32, i32, &str, bool)], sync: Sync) -> Lyrics {
         let lines = lines.iter().map(|&(start, dur, text, instrumental)| Line { start, dur, text: text.into(), instrumental, ..Default::default() }).collect();
         Lyrics { lines, sync, provider: Provider::LrclibSynced, language: None, songwriters: vec![], unison: None }
+    }
+
+    #[test]
+    fn cached_lyrics_survive_creating_a_new_client() {
+        use crate::platform::DataDirs;
+        let profile = crate::test_platform::Profile::new();
+        let client = || Client::without_challenge(reqwest::Client::new(), &profile).with_disk_cache(profile.cache());
+        let id = "abcdefghijk";
+        let lyrics = LyricsSet { sources: vec![timed(&[(1000, 500, "hello", false)], Sync::Line)] };
+        assert!(client().cached(id).is_none());
+        client().save_cached(id, &lyrics).unwrap();
+        assert_eq!(client().cached(id).unwrap().sources[0].lines[0].text, "hello");
+        assert!(client().save_cached("../outside", &lyrics).is_none());
     }
 
     #[test]

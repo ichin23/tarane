@@ -3107,7 +3107,7 @@ dependencies = [
 
 [[package]]
 name = "ytm-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3143,9 +3143,10 @@ dependencies = [
 
 [[package]]
 name = "ytm-ffi"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
+ "futures-util",
  "hyper-util",
  "reqwest",
  "serde_json",

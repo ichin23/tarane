@@ -173,7 +173,7 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                 SettingSwitch(
                     "YouTube watch history",
                     settings.youtubeHistory,
-                    subtitle = "Save songs you play to your signed-in YouTube history, Recap and recommendations",
+                    subtitle = "Sends songs you play to your signed-in YouTube account. Turn it on to help YouTube Music personalize recommendations. Off by default.",
                 ) { change { music.settings.youtubeHistory(it) } }
             }
             SettingsGroup("Live lyrics") { LiveLyricsSetting(music, settings.liveLyrics) }
@@ -195,6 +195,13 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                 }
             }
             DriveSyncSettings(music)
+            SettingsBackup(music.settings)
+            val hiddenHome by music.homeLayout.hidden.collectAsStateWithLifecycle()
+            if (hiddenHome.isNotEmpty()) SettingsGroup("Hidden Home sections") {
+                hiddenHome.sorted().forEach { section ->
+                    SettingAction(section, "Show on Home") { music.homeLayout.restore(section) }
+                }
+            }
             if (openHelp != null && values?.aiHelp == true) {
                 SettingsGroup("Help") {
                     SettingAction(aiHelpText("title"), aiHelpText("disclaimer"), action = openHelp)

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import uniffi.ytm_ffi.StreamQuality
 import java.io.IOException
+import org.json.JSONObject
 
 /** Light or dark pages; Now Playing always draws dark, over the album art, as on desktop. */
 enum class ThemeMode { SYSTEM, DARK, LIGHT }
@@ -168,6 +169,14 @@ private val skipForward = intPreferencesKey("skip_forward_seconds")
 val SKIP_CHOICES = listOf(5, 10, 15, 30)
 private const val BAND_PREFIX = "equalizer_hz_"
 
+// Only portable preferences. Account state, tokens, AI consent and download locations stay local.
+private val portableBooleans = listOf(wifiDownloads, highQuality, mobileHigh, hideExplicit, podcasts, normalize,
+    sponsorBlock, equalizer, reduceMotion, coverColors, skipSilence, autoplay, holdToLike, tapToToggle,
+    lyricsTranslate, lyricsRomanize, jamPausesForCalls)
+private val portableInts = listOf(skipBack, skipForward, smartSize, storageLimit, songCache, holdToLikeSeconds, lastSleepMinutes, crossfade)
+private val portableStrings = listOf(theme, smartMode, country, liveLyrics)
+private val portableFloats = listOf(speed, pitch)
+
 class PlaybackSettings internal constructor(context: Context, scope: CoroutineScope) {
     private val store = context.playbackStore
     val values = store.data.map { prefs ->
@@ -238,6 +247,53 @@ class PlaybackSettings internal constructor(context: Context, scope: CoroutineSc
     val current get() = values.value ?: PlaybackPreferences()
 
     suspend fun read(): PlaybackPreferences = values.filterNotNull().first()
+
+    suspend fun exportPreferences(): String {
+        val saved = store.data.first()
+        val output = JSONObject()
+        (portableBooleans + portableInts + portableStrings + portableFloats).forEach { key ->
+            saved[key]?.let { output.put(key.name, it) }
+        }
+        return JSONObject().put("version", 1).put("preferences", output).toString(2)
+    }
+
+    suspend fun importPreferences(file: String) {
+        val root = JSONObject(file)
+        require(root.optInt("version") == 1) { "This settings file version isn't supported." }
+        val input = root.getJSONObject("preferences")
+        store.edit { prefs ->
+            portableBooleans.forEach { key -> (input.opt(key.name) as? Boolean)?.let { prefs[key] = it } }
+            portableInts.forEach { key ->
+                val value = input.opt(key.name) as? Int ?: return@forEach
+                val valid = when (key) {
+                    skipBack, skipForward -> value in SKIP_CHOICES
+                    smartSize -> value in SMART_SIZES
+                    songCache -> value in SONG_CACHE_SIZES
+                    holdToLikeSeconds -> value in HOLD_TO_LIKE_SECONDS
+                    crossfade -> value in CROSSFADE_CHOICES
+                    lastSleepMinutes -> value in 1..1440
+                    storageLimit -> value >= 100
+                    else -> false
+                }
+                if (valid) prefs[key] = value
+            }
+            portableStrings.forEach { key ->
+                val value = input.opt(key.name) as? String ?: return@forEach
+                val valid = when (key) {
+                    theme -> ThemeMode.entries.any { it.name == value }
+                    smartMode -> SmartMode.entries.any { it.name == value }
+                    country -> value.matches(Regex("[A-Z]{2}"))
+                    liveLyrics -> LiveLyricsMode.entries.any { it.name == value }
+                    else -> false
+                }
+                if (valid) prefs[key] = value
+            }
+            portableFloats.forEach { key ->
+                val value = (input.opt(key.name) as? Number)?.toFloat() ?: return@forEach
+                if (value in 0.5f..2f) prefs[key] = value
+            }
+        }
+    }
 
     suspend fun wifiDownloads(enabled: Boolean) { store.edit { it[wifiDownloads] = enabled } }
     suspend fun sharedDownloads(enabled: Boolean) { store.edit { it[sharedDownloads] = enabled } }

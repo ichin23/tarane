@@ -67,7 +67,8 @@ internal abstract class EditDatabase : RoomDatabase() {
  * connection again. A song liked and unliked offline sends only the last of the two.
  */
 class OfflineEdits internal constructor(private val app: Application, private val music: MusicRepository) {
-    private val dao = Room.databaseBuilder(app, EditDatabase::class.java, "edits.db").build().edits()
+    private val database = Room.databaseBuilder(app, EditDatabase::class.java, "edits.db").build()
+    private val dao = database.edits()
 
     /** How many changes are waiting to be sent. */
     val waiting: Flow<Int> = dao.count()
@@ -76,7 +77,9 @@ class OfflineEdits internal constructor(private val app: Application, private va
      * Runs [send] now when there's a connection; with none (or when it fails for want of one)
      * keeps [edit] to send later. True when it went now, false when it waits.
      */
-    suspend fun sendOrKeep(edit: PendingEdit, send: suspend () -> Unit): Boolean {
+    suspend fun sendOrKeep(edit: PendingEdit, send: suspend () -> Unit): Boolean = sendOrKeep(listOf(edit), send)
+
+    suspend fun sendOrKeep(edits: List<PendingEdit>, send: suspend () -> Unit): Boolean {
         if (music.isOnline.value) {
             try {
                 send()
@@ -84,13 +87,17 @@ class OfflineEdits internal constructor(private val app: Application, private va
             } catch (e: YtmException.Offline) { /* kept below */ }
             catch (e: YtmException.Timeout) { /* kept below */ }
         }
-        keep(edit)
+        keep(edits)
         return false
     }
 
-    private suspend fun keep(edit: PendingEdit) = withContext(Dispatchers.IO) {
-        if (edit.kind == EditKind.LIKE || edit.kind == EditKind.UNLIKE) dao.forgetRating(edit.videoId)
-        dao.insert(edit)
+    private suspend fun keep(edits: List<PendingEdit>) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            edits.forEach { edit ->
+                if (edit.kind == EditKind.LIKE || edit.kind == EditKind.UNLIKE) dao.forgetRating(edit.videoId)
+                dao.insert(edit)
+            }
+        }
         schedule(app)
     }
 

@@ -21,6 +21,9 @@ import uniffi.ytm_ffi.Track
 internal sealed interface SongPlaylistEdit {
     val track: Track
     data class Add(override val track: Track) : SongPlaylistEdit
+    data class AddMany(val tracks: List<Track>) : SongPlaylistEdit {
+        override val track get() = tracks.first()
+    }
     data class Remove(override val track: Track, val id: String, val setId: String) : SongPlaylistEdit
 }
 
@@ -32,7 +35,7 @@ internal fun SongPlaylistDialog(music: MusicRepository, edit: SongPlaylistEdit, 
     var duplicate by remember(edit) { mutableStateOf<String?>(null) }
     var playlists by remember(edit) { mutableStateOf<LoadState<List<Pair<String, String>>>>(LoadState.Loading) }
     LaunchedEffect(edit) {
-        if (edit is SongPlaylistEdit.Add) playlists = load {
+        if (edit !is SongPlaylistEdit.Remove) playlists = load {
             val library = music.client().library()
             check(!library.playlistsFailed)
             library.playlists.mapNotNull { card ->
@@ -65,6 +68,14 @@ internal fun SongPlaylistDialog(music: MusicRepository, edit: SongPlaylistEdit, 
 
     // Offline, the change is kept on the phone and sent once there's a connection.
     fun add(id: String, policy: DuplicatePolicy) = submit {
+        if (edit is SongPlaylistEdit.AddMany) {
+            val tracks = edit.tracks.distinctBy { it.id }
+            val sent = music.edits.sendOrKeep(tracks.map { PendingEdit(kind = EditKind.ADD, videoId = it.id, playlistId = id) }) {
+                music.client().addToPlaylist(id, tracks, DuplicatePolicy.SKIP)
+            }
+            if (!sent) savedForLater()
+            return@submit AddResult.Added
+        }
         var result: AddResult = AddResult.Added
         val sent = music.edits.sendOrKeep(org.ytm.app.core.PendingEdit(kind = org.ytm.app.core.EditKind.ADD,
             videoId = edit.track.id, playlistId = id)) {
@@ -77,7 +88,7 @@ internal fun SongPlaylistDialog(music: MusicRepository, edit: SongPlaylistEdit, 
 
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
-        title = { Text(if (edit is SongPlaylistEdit.Add) "Add to playlist" else "Remove from playlist") },
+        title = { Text(if (edit is SongPlaylistEdit.Remove) "Remove from playlist" else "Add to playlist") },
         text = {
             Column {
                 when {

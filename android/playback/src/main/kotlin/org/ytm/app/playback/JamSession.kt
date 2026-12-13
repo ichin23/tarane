@@ -24,6 +24,7 @@ data class JamStatus(
     val code: String? = null, val link: String = "", val host: Boolean = false,
     val you: String = "", val hostId: String = "", val members: List<JamMember> = emptyList(),
     val control: Boolean = false, val queue: Boolean = true, val reconnecting: Boolean = false,
+    val queueLimit: Int? = null,
     val message: String? = null,
     /** This Jam's entry in the phone's play log ([org.ytm.app.core.JamRow.id]), while in a room. */
     val logId: String? = null,
@@ -106,6 +107,8 @@ object JamControls {
     fun open(input: String?, name: String) = session?.open(input, name)
     fun leave() = session?.leave()
     fun permissions(control: Boolean, queue: Boolean) = session?.permissions(control, queue)
+    fun guestQueueLimit(limit: Int) = session?.guestQueueLimit(limit)
+    internal fun waitingGuestSongs(): List<MediaItem> = session?.waitingGuestSongs().orEmpty()
     fun request(action: JamAction) = session?.request(action)
     fun react(emoji: String) = session?.react(emoji)
     fun chat(text: String) = session?.chat(text)
@@ -137,6 +140,7 @@ internal class JamSession(
     private var sentItems: List<String>? = null
     private var sentIndex = -1
     private var owner = mutableMapOf<String, String>()
+    private val guestEntries = mutableMapOf<String, String>()
     private var by = mutableMapOf<String, String>()
     /** Who is in the room as the play log has it: member id to name. */
     private val present = mutableMapOf<String, String>()
@@ -207,6 +211,7 @@ internal class JamSession(
         JamControls.voiceDir?.let { dir -> scope.launch(Dispatchers.IO) { dir.deleteRecursively() } }
         by.clear()
         owner.clear()
+        guestEntries.clear()
         last = null
         sentItems = null
         loadStarted = null
@@ -222,6 +227,10 @@ internal class JamSession(
 
     fun permissions(control: Boolean, add: Boolean) {
         if (status.host) room?.permissions(control, add)
+    }
+
+    fun guestQueueLimit(limit: Int) {
+        if (status.host && status.queueLimit != null) room?.queueLimit(status.control, status.queue, limit.toUInt())
     }
 
     fun react(emoji: String) {
@@ -364,16 +373,22 @@ internal class JamSession(
         engine.setAudioAttributes(engine.audioAttributes, !on)
     }
 
-    private fun waiting(id: String) = (engine.currentMediaItemIndex + 1 until engine.mediaItemCount)
-        .count { owner[engine.getMediaItemAt(it).videoId] == id }
+    private fun upcoming() = (engine.currentMediaItemIndex + 1 until engine.mediaItemCount).map(engine::getMediaItemAt)
+
+    private fun waiting(id: String): Int = if (status.host) upcoming().count { guestEntries[it.mediaId] == id }
+        else upcoming().map { it.videoId }.distinct().count { owner[it] == id }
+
+    fun waitingGuestSongs(): List<MediaItem> =
+        if (status.host) upcoming().filter { it.mediaId in guestEntries } else emptyList()
 
     fun request(action: JamAction) {
         if (!status.guest) return
         val add = action is JamAction.Add || action is JamAction.Next
+        val limit = status.queueLimit ?: 5
         val denied = when {
             status.you.isEmpty() || status.reconnecting -> "Waiting for the room"
             add && !status.queue -> "The host turned off queue additions"
-            add && waiting(status.you) >= 5 -> "You already have five songs waiting"
+            add && waiting(status.you) >= limit -> "You already have $limit waiting in the queue"
             !add && !status.control -> "Only the host controls playback"
             else -> null
         }
@@ -387,6 +402,7 @@ internal class JamSession(
                 // A rejoin is a new member to the relay: this phone's earlier votes no longer count.
                 show(status.copy(host = event.host == event.you, you = event.you, hostId = event.host,
                     members = event.members, control = event.control, queue = event.queue, reconnecting = false, message = null,
+                    queueLimit = event.queueLimit?.toInt()?.coerceIn(1, 10),
                     reactions = event.reactions, voted = emptyMap(), chat = event.chat, calls = event.calls,
                     onCall = if (yourCall) setOf(event.you) else emptySet(),
                     votes = event.votes.associate { it.videoId to JamTally(it.up.toInt(), it.down.toInt()) }))
@@ -404,7 +420,8 @@ internal class JamSession(
                 if (wasHost != status.host) roleChanged()
                 callsChanged()
             }
-            is JamUpdate.Permissions -> show(status.copy(control = event.control, queue = event.queue))
+            is JamUpdate.Permissions -> show(status.copy(control = event.control, queue = event.queue,
+                queueLimit = event.queueLimit?.toInt()?.coerceIn(1, 10)))
             is JamUpdate.Reaction -> if (event.emoji in JamControls.emoji) reacted(event.name, event.emoji, you = false)
             is JamUpdate.Chat -> post(JamMessage(nextMessage++, event.name, you = false, at = System.currentTimeMillis(), text = event.text))
             is JamUpdate.Voice -> received(event.name, event.audio, event.durationMs.toLong())
@@ -486,6 +503,9 @@ internal class JamSession(
         engine.pauseAtEnd(status.guest)
         heartbeat?.cancel()
         if (status.host) {
+            val inherited = upcoming().distinctBy { it.videoId }
+            guestEntries.clear()
+            inherited.forEach { item -> owner[item.videoId]?.let { guestEntries[item.mediaId] = it } }
             queue.releaseHost()
             heartbeat = scope.launch {
                 while (isActive) {
@@ -546,6 +566,8 @@ internal class JamSession(
         val ids = items.map { it.mediaId }
         val tick = JamPlayback(engine.currentMediaItem?.videoId.orEmpty(), engine.currentPosition.coerceAtLeast(0).toULong(), engine.isPlaying)
         if (ids != sentItems || index - start != sentIndex || last?.playing != tick.playing) {
+            val liveIds = (0 until engine.mediaItemCount).mapTo(HashSet()) { engine.getMediaItemAt(it).mediaId }
+            guestEntries.keys.retainAll(liveIds)
             sentItems = ids
             sentFrom = start
             sentIndex = index - start
@@ -567,13 +589,16 @@ internal class JamSession(
             else -> null
         }
         if (track != null) {
-            if (!status.queue || (track.explicit && music.settings.current.hideExplicit) || waiting(event.from) >= 5) return
+            if (!status.queue || (track.explicit && music.settings.current.hideExplicit) || waiting(event.from) >= (status.queueLimit ?: 5)) return
+            if (upcoming().any { it.videoId == track.id && it.mediaId in guestEntries }) return
             val empty = engine.mediaItemCount == 0
             var index = if (empty) 0 else engine.currentMediaItemIndex + 1
-            if (action is JamAction.Add) while (index < engine.mediaItemCount && engine.getMediaItemAt(index).videoId in by) index++
+            if (action is JamAction.Add) while (index < engine.mediaItemCount && engine.getMediaItemAt(index).mediaId in guestEntries) index++
             by[track.id] = event.name
             owner[track.id] = event.from
-            engine.addMediaItem(index, track.asMediaItem())
+            val item = track.asMediaItem()
+            guestEntries[item.mediaId] = event.from
+            engine.addMediaItem(index, item)
             if (empty) { engine.prepare(); engine.play() }
         } else if (status.control) when (action) {
             JamAction.Toggle -> if (engine.playWhenReady && engine.playbackState != Player.STATE_ENDED) {

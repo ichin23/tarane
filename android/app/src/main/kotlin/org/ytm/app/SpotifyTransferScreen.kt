@@ -82,6 +82,7 @@ private val SpotifyGreen = Color(0xFF1ED760)
 internal fun SpotifyTransferScreen(music: MusicRepository, close: () -> Unit) {
     val glass = LocalGlass.current
     val transfers = music.spotifyTransfers
+    val linked by transfers.linked.collectAsStateWithLifecycle()
     val jobs by transfers.jobs.collectAsStateWithLifecycle(initialValue = emptyList())
     val job = jobs.firstOrNull { !it.state.isFinished } ?: jobs.maxByOrNull { info ->
         info.tags.firstNotNullOfOrNull { it.removePrefix("started-").toLongOrNull() } ?: 0L
@@ -91,6 +92,7 @@ internal fun SpotifyTransferScreen(music: MusicRepository, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var playlists by remember { mutableStateOf<List<SpotifyPlaylist>?>(null) }
     var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var linkNew by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var signedOut by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -155,6 +157,10 @@ internal fun SpotifyTransferScreen(music: MusicRepository, close: () -> Unit) {
                     list == null && !signedOut -> item { MessageRow("Couldn't load your Spotify playlists.") { refresh() } }
                     list != null -> {
                         item {
+                            SettingSwitch("Link new imports", linkNew, enabled = !running,
+                                subtitle = "Sync adds new Spotify songs and keeps your edits in YouTube Music") { linkNew = it }
+                        }
+                        item {
                             Row(Modifier.padding(start = Dimens.gutter, end = 8.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Your playlists · ${list.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = glass.ink)
                                 TextButton(onClick = {
@@ -190,6 +196,12 @@ internal fun SpotifyTransferScreen(music: MusicRepository, close: () -> Unit) {
                                     playlist.count?.let {
                                         Text("$it song${if (it == 1uL) "" else "s"}", style = MaterialTheme.typography.bodySmall, color = glass.inkDim)
                                     }
+                                    if (playlist.id in linked) {
+                                        Text("Linked for updates", style = MaterialTheme.typography.bodySmall, color = glass.inkDim)
+                                    }
+                                }
+                                if (playlist.id in linked) TextButton(onClick = { transfers.unlink(playlist.id) }, enabled = !running) {
+                                    Text("Unlink")
                                 }
                                 Icon(if (on) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
                                     if (on) "Selected" else "Not selected", tint = if (on) SpotifyGreen else glass.inkFaint)
@@ -238,13 +250,15 @@ internal fun SpotifyTransferScreen(music: MusicRepository, close: () -> Unit) {
                     when {
                         running -> "A transfer is running"
                         selected.isEmpty() -> "Pick playlists to import"
+                        selected.all { it in linked } -> "Sync selected"
+                        selected.any { it in linked } -> "Import or sync selected"
                         else -> "Import ${selected.size} playlist${if (selected.size == 1) "" else "s"}"
                     },
                     Icons.Filled.SwapHoriz, enabled = selected.isNotEmpty() && !busy && !running,
                 ) {
                     try {
                         requestNotifications()
-                        transfers.start(playlists.orEmpty().filter { it.id in selected })
+                        transfers.start(playlists.orEmpty().filter { it.id in selected }, linkNew)
                         selected = arrayListOf()
                         tab = 1
                     } catch (_: Exception) { message = "Could not queue the transfer." }

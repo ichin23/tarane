@@ -227,11 +227,13 @@ class PlaybackService : MediaLibraryService() {
         }
         engine.addListener(object : Player.Listener {
             private var lastRefreshMs: Long? = null
+            private var refreshAttempts = 0
             private var pending: Job? = null
             private var next: String? = null
 
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 lastRefreshMs = null
+                refreshAttempts = 0
                 engine.volume = crossfader.incoming * SleepTimer.volume.value * JamControls.volume
                 if (music.settings.current.hideExplicit) queue.removeHidden()
             }
@@ -256,13 +258,16 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 val now = SystemClock.elapsedRealtime()
-                val recentlyRetried = lastRefreshMs?.let { now - it < 30_000 } == true
-                if (!recentlyRetried && generateSequence<Throwable>(error) { it.cause }.any { it is RefreshStream }) {
-                    lastRefreshMs = now
-                    // Rebuild the source at the retained position, including a fresh HLS
-                    // playlist if the rejected URL belonged to an individual segment.
-                    engine.prepare()
+                val refresh = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<RefreshStream>().firstOrNull() ?: return
+                if (lastRefreshMs?.let { now - it >= 30_000 } == true) refreshAttempts = 0
+                if (refreshAttempts >= 2) return
+                if (refreshAttempts == 1) {
+                    val id = engine.currentMediaItem?.videoId
+                    if (id != null && refresh.rejectedHls != null) streams.useAlternate(id, refresh.rejectedHls)
                 }
+                refreshAttempts++
+                lastRefreshMs = now
+                engine.prepare()
             }
         })
         val auto = AutoLibrary(this, music)

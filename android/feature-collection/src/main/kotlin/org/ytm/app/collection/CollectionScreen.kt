@@ -47,6 +47,9 @@ import androidx.compose.runtime.setValue
 import org.ytm.app.core.Links
 import org.ytm.app.core.share
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxScope
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import org.ytm.app.core.GlassButton
 import org.ytm.app.core.GlowButton
 import org.ytm.app.core.PlayButton
@@ -94,6 +98,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.ytm.app.core.Artwork
 import org.ytm.app.core.CardShelf
@@ -137,6 +142,7 @@ private data class Details(
     val groups: List<Pair<String, List<Card>>> = emptyList(),
     /** What Save to library saves (albums and others' playlists); null when it can't be saved. */
     val saveId: String? = null,
+    val savedInLibrary: Boolean = false,
     /** An artist's channel, for Subscribe; null for releases. */
     val channelId: String? = null,
     val subscribed: Boolean = false,
@@ -157,6 +163,7 @@ private data class CollectionState(
     val editing: Boolean = false,
     /** Loading the rest of the playlist before Edit order opens. */
     val preparing: Boolean = false,
+    val savingLibrary: Boolean = false,
 )
 
 private class CollectionViewModel(
@@ -174,8 +181,19 @@ private class CollectionViewModel(
     private val saving = Mutex()
     private var moved = false
 
+    private var skipOwnSaveRefresh = false
+
     init {
-        viewModelScope.launch { music.libraryRevision.collect { refresh() } }
+        viewModelScope.launch {
+            var previous: Pair<Pair<Long, Pair<Boolean, String?>>, Long>? = null
+            music.libraryRevision.collect { revision ->
+                val skip = skipOwnSaveRefresh && previous?.first == revision.first &&
+                    previous?.second?.plus(1) == revision.second
+                skipOwnSaveRefresh = false
+                previous = revision
+                if (!skip) refresh()
+            }
+        }
     }
 
     fun refresh() {
@@ -331,15 +349,19 @@ private class CollectionViewModel(
             when (val result = load { music.client().playlistMore(current) }) {
                 is LoadState.Ready -> {
                     replaceCursor(result.value.continuation)
-                    mutable.value = CollectionState(
-                        content = LoadState.Ready(details.copy(
-                            tracks = details.tracks + result.value.entries.map { it.track },
-                            setIds = details.setIds + result.value.entries.map { it.setVideoId },
-                        )),
-                        hasMore = cursor != null,
-                    )
+                    mutable.update { latest ->
+                        val current = (latest.content as? LoadState.Ready)?.value ?: details
+                        latest.copy(
+                            content = LoadState.Ready(current.copy(
+                                tracks = current.tracks + result.value.entries.map { it.track },
+                                setIds = current.setIds + result.value.entries.map { it.setVideoId },
+                            )),
+                            hasMore = cursor != null,
+                            paging = false,
+                        )
+                    }
                 }
-                is LoadState.Failed -> mutable.value = state.copy(pageError = result.message)
+                is LoadState.Failed -> mutable.update { it.copy(paging = false, pageError = result.message) }
                 LoadState.Loading -> Unit
             }
         }
@@ -373,14 +395,28 @@ private class CollectionViewModel(
     fun save(saved: Boolean) {
         val saveId = ((state.value.content as? LoadState.Ready)?.value)?.saveId ?: return
         if (saveJob?.isActive == true) return
+        val account = music.accountRevision.value
+        mutable.update { it.copy(savingLibrary = true) }
         saveJob = viewModelScope.launch {
-            when (val result = load { music.client().saveCollection(saveId, saved) }) {
-                is LoadState.Ready -> {
-                    music.playlistsChanged()
-                    messages.tryEmit(if (saved) "Saved to your library" else "Removed from your library")
+            try {
+                val result = load { music.client().saveCollection(saveId, saved) }
+                if (account != music.accountRevision.value) return@launch
+                when (result) {
+                    is LoadState.Ready -> {
+                        val current = (state.value.content as? LoadState.Ready)?.value
+                        if (current != null && current.saveId == saveId) {
+                            mutable.update { it.copy(content = LoadState.Ready(current.copy(savedInLibrary = saved))) }
+                            // Other library pages still reload. Keep this header mounted for the confirmation animation.
+                            skipOwnSaveRefresh = true
+                        }
+                        music.playlistsChanged()
+                        messages.tryEmit(if (saved) "Saved to your library" else "Removed from your library")
+                    }
+                    is LoadState.Failed -> messages.tryEmit(result.message)
+                    LoadState.Loading -> Unit
                 }
-                is LoadState.Failed -> messages.tryEmit(result.message)
-                LoadState.Loading -> Unit
+            } finally {
+                mutable.update { it.copy(savingLibrary = false) }
             }
         }
     }
@@ -429,6 +465,7 @@ private fun Collection.details(): Details = Details(
     editable = owned,
     setIds = entries.map { it.setVideoId },
     saveId = saveId?.takeUnless { owned },
+    savedInLibrary = savedInLibrary == true,
     sorts = sorts,
 )
 
@@ -452,6 +489,10 @@ fun CollectionScreen(
     val details = (state.content as? LoadState.Ready)?.value
     var find by rememberSaveable { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val playlistKey = id.takeIf { kind == CollectionKind.PLAYLIST }
+    val export = if (playlistKey != null) org.ytm.app.core.rememberPlaylistExporter(music, details?.title.orEmpty()) {
+        music.playlistTracks(id)
+    } else null
     LaunchedEffect(model) {
         model.messages.collect { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
     }
@@ -502,7 +543,17 @@ fun CollectionScreen(
                             share(context, loaded.title, Links.of(shareTarget))
                         }
                         else ReleaseHeader(loaded, kind, page, tint, playlist, hasMore = state.hasMore,
+                            playlistKey = playlistKey,
+                            export = export,
+                            pinCard = playlistKey?.let { Card(loaded.title, loaded.subtitle.orEmpty(), loaded.thumbs,
+                                Target.Playlist(it), false, emptyList()) },
+                            resume = {
+                                if (playlistKey != null) org.ytm.app.core.PlaylistResumeButton(music, playlistKey, loaded.tracks,
+                                    continuation = playlist,
+                                    loadMore = if (state.hasMore) ({ music.playlistTracks(id) }) else null)
+                            },
                             save = model::save,
+                            savingLibrary = state.savingLibrary,
                             addSimilar = addSimilar?.takeIf { kind == CollectionKind.PLAYLIST && loaded.editable }
                                 ?.let { action -> { action(id) } },
                             edit = EditOrder(state.editing, state.preparing, model::startEditing, model::finishEditing, model::sort),
@@ -549,6 +600,7 @@ fun CollectionScreen(
                             TrackRow(
                                 loaded.tracks, index,
                                 playlist = playlist,
+                                playlistKey = playlistKey,
                                 editablePlaylist = id.takeIf { kind == CollectionKind.PLAYLIST && loaded.editable },
                                 setId = setId,
                                 swipeToLike = kind == CollectionKind.PLAYLIST && id != LIKED_MUSIC,
@@ -607,7 +659,12 @@ private fun ReleaseHeader(
     tint: Color,
     playlist: String?,
     hasMore: Boolean,
+    playlistKey: String?,
+    export: ((org.ytm.app.core.PlaylistExport) -> Unit)?,
+    pinCard: Card?,
+    resume: @Composable () -> Unit,
     save: (Boolean) -> Unit,
+    savingLibrary: Boolean,
     addSimilar: (() -> Unit)?,
     edit: EditOrder,
     shareIt: () -> Unit,
@@ -645,7 +702,7 @@ private fun ReleaseHeader(
                     verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                     PlayButton(details.tracks, details.tracks.visibleSongIndices(hideExplicit).firstOrNull() ?: 0, playlist,
                         enabled = playable.isNotEmpty(), single = !hasMore && playable.size == 1,
-                        compact = canSavePlaylist && actionWidth < 350.dp)
+                        compact = canSavePlaylist && actionWidth < 350.dp, playlistKey = playlistKey)
                     GlassIconButton(Icons.Filled.Shuffle, "Shuffle", size = 48.dp, enabled = playable.isNotEmpty()) { actions.playShuffled(playable, playlist) }
                     val downloaded = LocalDownloadedSongs.current
                     val all = !hasMore && details.tracks.isNotEmpty() && details.tracks.all { it.id in downloaded }
@@ -658,21 +715,28 @@ private fun ReleaseHeader(
                             actions.download(details.tracks, playlist)
                         }
                         if (canSavePlaylist) {
-                            GlassIconButton(Icons.Filled.LibraryAdd, "Save playlist to library", size = 48.dp) { save(true) }
+                            PlaylistLibraryButton(details.savedInLibrary, savingLibrary) { save(!details.savedInLibrary) }
                         }
                     }
                     var more by remember { mutableStateOf(false) }
                     Box {
                         GlassIconButton(Icons.Filled.MoreHoriz, "More options", size = 48.dp) { more = true }
                         DropdownMenu(more, onDismissRequest = { more = false }) {
-                            if (details.saveId != null) {
-                                DropdownMenuItem(text = { Text("Save to library") }, leadingIcon = { Icon(Icons.Filled.LibraryAdd, null) },
+                            if (canSavePlaylist) {
+                                val saved = details.savedInLibrary
+                                DropdownMenuItem(text = { Text(if (saved) "Remove from library" else "Save to library") },
+                                    leadingIcon = { Icon(if (saved) Icons.Filled.LibraryAddCheck else Icons.Filled.LibraryAdd, null) },
+                                    enabled = !savingLibrary, onClick = { more = false; save(!saved) })
+                            } else if (details.saveId != null) {
+                                DropdownMenuItem(text = { Text("Save to library") }, leadingIcon = { Icon(Icons.Filled.LibraryAdd, null) }, enabled = !savingLibrary,
                                     onClick = { more = false; save(true) })
-                                DropdownMenuItem(text = { Text("Remove from library") }, leadingIcon = { Icon(Icons.Filled.LibraryAddCheck, null) },
+                                DropdownMenuItem(text = { Text("Remove from library") }, leadingIcon = { Icon(Icons.Filled.LibraryAddCheck, null) }, enabled = !savingLibrary,
                                     onClick = { more = false; save(false) })
                             }
                             DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
                                 onClick = { more = false; shareIt() })
+                            if (export != null) org.ytm.app.core.PlaylistExportItems(export) { more = false }
+                            if (pinCard != null) org.ytm.app.core.HomePinItem(pinCard) { more = false }
                             if (addSimilar != null && playable.isNotEmpty()) {
                                 DropdownMenuItem(text = { Text("Add 10 like these") }, enabled = !edit.preparing,
                                     onClick = { more = false; addSimilar() })
@@ -698,15 +762,36 @@ private fun ReleaseHeader(
                 }
             }
             if (!edit.editing && details.tracks.isEmpty() && !hasMore && canSavePlaylist) {
-                GlassIconButton(Icons.Filled.LibraryAdd, "Save playlist to library", Modifier.padding(top = 12.dp),
-                    size = 48.dp) { save(true) }
+                PlaylistLibraryButton(details.savedInLibrary, savingLibrary, Modifier.padding(top = 12.dp)) {
+                    save(!details.savedInLibrary)
+                }
             }
+            if (!edit.editing) resume()
             details.description?.takeIf(String::isNotBlank)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     color = glass.inkFaint, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
             }
         }
     }
+}
+
+@Composable
+private fun PlaylistLibraryButton(saved: Boolean, saving: Boolean, modifier: Modifier = Modifier, action: () -> Unit) {
+    val glass = LocalGlass.current
+    val scale = remember { Animatable(1f) }
+    var wasSaved by remember { mutableStateOf(saved) }
+    LaunchedEffect(saved, glass.motion) {
+        val justSaved = saved && !wasSaved
+        wasSaved = saved
+        scale.snapTo(if (justSaved && glass.motion) 0.82f else 1f)
+        if (justSaved && glass.motion) scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+    }
+    GlassIconButton(
+        if (saved) Icons.Filled.LibraryAddCheck else Icons.Filled.LibraryAdd,
+        if (saved) "Saved to library. Remove playlist" else "Save playlist to library",
+        modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+        size = 48.dp, enabled = !saving, tint = glass.glow.takeIf { saved && !saving }, onClick = action,
+    )
 }
 
 /** An artist: their picture across the whole width, the name over its foot. */

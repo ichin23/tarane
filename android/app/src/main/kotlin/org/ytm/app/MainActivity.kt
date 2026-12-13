@@ -293,6 +293,7 @@ private fun App(
     }
     CompositionLocalProvider(
         LocalSongActions provides model,
+        org.ytm.app.core.LocalHomeLayout provides music.homeLayout,
         LocalOpenTarget provides ::target,
         LocalAboutSong provides if (preferences?.aiAbout == true) ({ track: Track ->
             aboutSong = track
@@ -364,6 +365,7 @@ private fun App(
                         composable("jam-stats") { JamStatsScreen(music, model) { nav.popBackStack() } }
                         composable(Tab.HOME.route) {
                             HomeScreen(music, ::target, openOfflineMix = { nav.navigate("on-phone") },
+                                openHistory = { nav.navigate("history") },
                                 headerAction = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         HistoryButton { nav.navigate("history") }

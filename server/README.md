@@ -58,8 +58,9 @@ The client side is `src/jam.rs` (connection) and `src/ui/jam.rs` (sync). Here is
   - `welcome` holds you, host, control, members, the stored state and tick, and the server time.
     It also lists `features` beyond v1 (`react`, `vote`, `chat`, `voice`) and the songs' `votes` (`{vid: [up, down]}`).
     A relay without them refuses those messages as `bad`, so clients check before sending.
+    `queue_limit` is the number of pending songs allowed per guest, 5 by default.
   - `members` goes out on every join, leave and host change.
-  - `control` tells everyone whether guests may control playback.
+  - `control` tells everyone whether guests may control playback or queue songs and includes `queue_limit`.
   - `state` and `tick` are stamped with `ts` and go to everyone except the sender.
   - `req` reaches the host only.
   - `react {from, name, e}` goes to everyone except the sender.
@@ -70,8 +71,8 @@ The client side is `src/jam.rs` (connection) and `src/ui/jam.rs` (sync). Here is
   - `pong`, `error`, and `ended` round out the set.
 - **Client to server**:
   - `ping {c}` is for clock sync.
-  - Only the host can send `state`, `tick`, `control {on}` and `end`. Anyone else gets `denied`.
-  - `req {cmd}` is forwarded to the host. `add` and `next` are always allowed.
+  - Only the host can send `state`, `tick`, `control {on, queue?, queue_limit?}` and `end`. Anyone else gets `denied`. The limit can be set from 1 to 10 and is enforced by the host's player.
+  - `req {cmd}` is forwarded to the host. `add` and `next` need guest queue additions on.
     `toggle`, `skip`, `prev`, `seek` and `jump` need guest control on.
   - `react {e}` sends a reaction, one of 🔥 ❤️ 😂 🙌 😮 💃. Anyone may.
   - `vote {vid, v}` votes on a song: 1 up, -1 down, 0 takes the vote back. Anyone may.

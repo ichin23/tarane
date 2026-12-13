@@ -1,0 +1,6 @@
+• Tighter lyric sync and clearer Translate and Song meaning controls.
+• Opt-in YouTube watch history, contributed by Pedro Manoel (@ichin23).
+• Save playlists with a checkmark. Resume playlists and sessions, export CSV or JSON, and back up settings.
+• Retry blocked streams and downloads. Read cached lyrics offline.
+• Select songs in Up next, limit Jam guests, and keep their picks.
+• Pin favorites and hide or restore Home sections. Sync new songs from linked Spotify imports.

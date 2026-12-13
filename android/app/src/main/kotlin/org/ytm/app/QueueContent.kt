@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +93,9 @@ internal fun InlineQueue(model: PlayerModel, state: Playing, modifier: Modifier 
     val steering by model.steering.collectAsStateWithLifecycle()
     val online by model.online.collectAsStateWithLifecycle()
     var steer by remember { mutableStateOf(false) }
+    var selected by remember(jam.code, jam.guest) { mutableStateOf(emptySet<String>()) }
+    val selection = upcoming.mapNotNull { it.value.mediaId.takeIf(selected::contains) }.toSet()
+    androidx.activity.compose.BackHandler(selection.isNotEmpty()) { selected = emptySet() }
     val canSteer = preferences?.aiSteer == true && current != null && jam.code == null
     if (steer && canSteer) {
         var request by remember { mutableStateOf("") }
@@ -127,9 +131,18 @@ internal fun InlineQueue(model: PlayerModel, state: Playing, modifier: Modifier 
                     QueueHeading(if (upcoming.isEmpty()) "Nothing up next" else "Next in queue · ${upcoming.size}")
                 }
                 // Clear everything after the song playing, last first so the indices hold.
-                if (upcoming.isNotEmpty()) androidx.compose.material3.TextButton(onClick = {
-                    for (i in state.queue.lastIndex downTo state.index + 1) model.remove(i)
+                if (upcoming.isNotEmpty() && !jam.guest && selection.isEmpty()) TextButton(onClick = {
+                    model.removeFromQueue(upcoming.map { it.value.mediaId }.toSet())
                 }, modifier = Modifier.padding(end = 8.dp, top = 8.dp)) { Text("Clear") }
+            }
+        }
+        if (selection.isNotEmpty()) item(key = "selection") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.gap), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = { model.addQueueToPlaylist(selection); selected = emptySet() }) { Text("Add to playlist") }
+                if (!jam.guest) TextButton(onClick = { model.removeFromQueue(selection); selected = emptySet() }) {
+                    Text("Remove (${selection.size})")
+                }
+                TextButton(onClick = { selected = emptySet() }) { Text("Cancel") }
             }
         }
         if (canSteer) item(key = "steer-radio") {
@@ -138,10 +151,14 @@ internal fun InlineQueue(model: PlayerModel, state: Playing, modifier: Modifier 
                 modifier = Modifier.padding(horizontal = Dimens.gutter))
         }
         items(upcoming, key = { it.value.mediaId }) { (index, item) ->
-            QueueRow(model, state, index, item, playing = false, playingNow = false)
+            QueueRow(model, state, index, item, playing = false, playingNow = false,
+                selected = if (selection.isEmpty()) null else item.mediaId in selection,
+                select = {
+                    selected = if (item.mediaId in selection) selection - item.mediaId else selection + item.mediaId
+                })
         }
-        if (upcoming.isNotEmpty()) item(key = "hint") {
-            Text("Swipe left to remove, right to play next. Hold ☰ to move.",
+        if (upcoming.isNotEmpty() && selection.isEmpty()) item(key = "hint") {
+            Text(if (jam.guest) "Hold a song to select it." else "Hold a song to select it. Swipe to remove or play next.",
                 Modifier.padding(horizontal = Dimens.gutter, vertical = 14.dp),
                 style = MaterialTheme.typography.bodySmall, color = glass.inkFaint)
         }
@@ -155,7 +172,8 @@ private fun QueueHeading(title: String) {
 }
 
 @Composable
-private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: MediaItem, playing: Boolean, playingNow: Boolean) {
+private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: MediaItem, playing: Boolean, playingNow: Boolean,
+    selected: Boolean? = null, select: (() -> Unit)? = null) {
     val glass = LocalGlass.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -169,11 +187,12 @@ private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: Media
     val playingIndex by rememberUpdatedState(state.index)
     var lift by remember(item.mediaId) { mutableFloatStateOf(0f) }
     fun indexNow() = queue.indexOfFirst { it.mediaId == item.mediaId }
+    val editable = !playing && !jam.guest && selected == null
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(ROW)
             .graphicsLayer { translationY = lift; shadowElevation = if (lift != 0f) 12f else 0f }
             .semantics {
-                if (!playing) customActions = listOf(
+                if (editable) customActions = listOf(
                     CustomAccessibilityAction("Play next") { model.move(indexNow(), playingIndex + 1); true },
                     CustomAccessibilityAction("Remove from queue") { model.remove(indexNow()); true },
                 )
@@ -181,7 +200,7 @@ private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: Media
     ) {
         val width = with(density) { maxWidth.toPx() }
         // What the swipe reveals: play next to the right, remove to the left.
-        if (!playing && swipe.value != 0f) {
+        if (editable && swipe.value != 0f) {
             val right = swipe.value > 0
             Row(
                 Modifier.fillMaxSize().background(if (right) glass.glow.copy(alpha = 0.85f) else Color(0xFFD7263D))
@@ -197,8 +216,12 @@ private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: Media
             Modifier.fillMaxSize()
                 .offset { IntOffset(swipe.value.roundToInt(), 0) }
                 .background(if (playing) glass.fillStrong else glass.page.copy(alpha = if (swipe.value != 0f) 1f else 0f))
-                .clickable(enabled = !playing || tapToToggle) { if (playing) { tick(); model.toggle() } else model.jump(indexNow()) }
-                .then(if (playing) Modifier else Modifier.pointerInput(item.mediaId) {
+                .combinedClickable(enabled = !playing || tapToToggle, onLongClick = select, onLongClickLabel = select?.let { "Select song" }) {
+                    if (selected != null) select?.invoke()
+                    else if (playing) { tick(); model.toggle() }
+                    else model.jump(indexNow())
+                }
+                .then(if (!editable) Modifier else Modifier.pointerInput(item.mediaId) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             val past = swipe.value
@@ -233,8 +256,9 @@ private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: Media
                 Text(item.mediaMetadata.artist?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = glass.inkDim)
             }
-            if (jam.canReact) Votes(jam, item.mediaId.substringBefore('/'), item.mediaMetadata.title?.toString().orEmpty())
-            if (!playing) {
+            if (selected != null) androidx.compose.material3.Checkbox(selected, onCheckedChange = { select?.invoke() })
+            else if (jam.canReact) Votes(jam, item.mediaId.substringBefore('/'), item.mediaMetadata.title?.toString().orEmpty())
+            if (editable) {
                 // Hold and drag the handle to move the song; it moves one slot per row of travel.
                 val row = with(density) { ROW.toPx() }
                 Box(

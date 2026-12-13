@@ -23,7 +23,7 @@ import uniffi.ytm_ffi.Link
 import java.util.UUID
 import kotlin.random.Random
 
-fun Track.asMediaItem(playlist: String? = null, radio: Boolean = false): MediaItem {
+fun Track.asMediaItem(playlist: String? = null, radio: Boolean = false, playlistKey: String? = null, playlistIndex: Int = 0): MediaItem {
     val extras = Bundle().apply {
         putStringArray("artistNames", artists.map { it.name }.toTypedArray())
         putStringArray("artistIds", artists.map { it.id }.toTypedArray())
@@ -34,6 +34,8 @@ fun Track.asMediaItem(playlist: String? = null, radio: Boolean = false): MediaIt
         plays?.let { putLong("plays", it.toLong()) }
         putString("artist", artists.firstOrNull()?.name)
         putString("playlist", playlist)
+        putString("playlistKey", playlistKey)
+        putInt("playlistIndex", playlistIndex)
         putBoolean("radio", radio)
         putBoolean("explicit", explicit)
     }
@@ -119,8 +121,19 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED,
                         Player.EVENT_TIMELINE_CHANGED)) autoplay()
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)) rememberPosition()
             }
         })
+    }
+
+    private fun rememberPosition() {
+        if (!engine.isPlaying || original != null || JamControls.status.value.code != null) return
+        val item = engine.currentMediaItem ?: return
+        val info = item.mediaMetadata
+        val extras = info.extras ?: return
+        val key = extras.getString("playlistKey") ?: return
+        music.playlistResume.record(key, org.ytm.app.core.PlaylistBookmark(item.videoId, extras.getInt("playlistIndex"),
+            info.title?.toString().orEmpty()))
     }
 
     private fun autoplay() {
@@ -308,22 +321,27 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
         val radio = mediaItems.singleOrNull()?.mediaMetadata?.extras?.getBoolean("radio") == true
         val keepShuffle = original != null && !radio
         original = null
+        val pendingGuests = JamControls.waitingGuestSongs().filterNot { hidden(it) || it.videoId == selected?.videoId }
         if (radio && mediaItems.single().videoId == engine.currentMediaItem?.videoId) {
             // A radio from the song playing: the session starts from it.
             ListeningTrail.reset(engine.currentMediaItem?.toTrack())
             engine.removeMediaItems(engine.currentMediaItemIndex + 1, engine.mediaItemCount)
             engine.removeMediaItems(0, engine.currentMediaItemIndex)
+            engine.addMediaItems(pendingGuests)
             invalidateState()
             startRadio(mediaItems.single().videoId)
             return Futures.immediateVoidFuture()
         }
         // Something new to play: a new listening session.
         ListeningTrail.reset()
-        val result = super.handleSetMediaItems(visible, visibleStart, startPositionMs)
+        val withGuests = if (visible.isEmpty() || pendingGuests.isEmpty()) visible else visible.toMutableList().apply {
+            addAll((visibleStart + 1).coerceIn(0, size), pendingGuests)
+        }
+        val result = super.handleSetMediaItems(withGuests, visibleStart, startPositionMs)
         if (keepShuffle) handleSetShuffleModeEnabled(true)
         if (radio) startRadio(mediaItems.single().videoId)
         if (id != null) paging = scope.launch {
-            try { fill(id, mediaItems.map { it.videoId }) }
+            try { fill(id, mediaItems.map { it.videoId }, selected?.mediaMetadata?.extras?.getString("playlistKey")) }
             finally {
                 if (isActive && fillGeneration == generation) {
                     filling = false
@@ -381,9 +399,10 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
         if (waiting) engine.seekToDefaultPosition(at)
     }
 
-    private suspend fun fill(id: String, loaded: List<String>) {
+    private suspend fun fill(id: String, loaded: List<String>, playlistKey: String?) {
         var cursor: PlaylistCursor? = null
         var offset = 0
+        var pageStart = 0
         try {
             val client = music.client()
             val first = client.playlist(id)
@@ -393,7 +412,9 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
                 val overlap = minOf(tracks.size, loaded.size - offset)
                 if (tracks.take(overlap).map { it.id } != loaded.subList(offset, offset + overlap)) return
                 offset += overlap
-                val more = tracks.drop(overlap).map { it.asMediaItem() }.filterNot(::left)
+                val more = tracks.drop(overlap).mapIndexed { index, track ->
+                    track.asMediaItem(playlistKey = playlistKey, playlistIndex = pageStart + overlap + index)
+                }.filterNot(::left)
                 val order = original
                 if (order == null) append(more)
                 else if (more.isNotEmpty()) {
@@ -403,6 +424,7 @@ internal class SongQueue(private val engine: Player, private val music: MusicRep
                     engine.removeMediaItems(keep, engine.mediaItemCount)
                     append(shuffled(rest, engine.getMediaItemAt(keep - 1)))
                 }
+                pageStart += tracks.size
                 val next = cursor ?: break
                 val page = try { client.playlistMore(next) } finally { next.destroy(); cursor = null }
                 cursor = page.continuation

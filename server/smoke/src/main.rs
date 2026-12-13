@@ -173,6 +173,7 @@ async fn main() -> R {
         check(w["you"].is_string() && w["you"] == w["host"], "creator is host")?;
         check(w["control"] == false, "control starts off")?;
         check(w["queue"] == true, "guests may add songs by default")?;
+        check(w["queue_limit"] == 5, "five songs per guest by default")?;
         check(w["members"] == json!([{ "id": w["you"], "name": "Alice" }]), &format!("members/name cleaned: {w}"))?;
         check(w["state"].is_null() && w["tick"].is_null(), "no state yet")?;
         check(w["now"].is_number(), "now")?;
@@ -294,10 +295,10 @@ async fn main() -> R {
         expect_none(&mut a, "req").await?;
         send(&mut b, json!({ "t": "req", "cmd": { "k": "skip" } })).await?;
         expect(&mut a, "req").await?;
-        send(&mut a, json!({ "t": "control", "on": true, "queue": true })).await?;
+        send(&mut a, json!({ "t": "control", "on": true, "queue": true, "queue_limit": 3 })).await?;
         for ws in [&mut a, &mut b, &mut c] {
             let m = expect(ws, "control").await?;
-            check(m["queue"] == true, &m.to_string())?;
+            check(m["queue"] == true && m["queue_limit"] == 3, &m.to_string())?;
         }
         R::Ok(())
     }.await);
