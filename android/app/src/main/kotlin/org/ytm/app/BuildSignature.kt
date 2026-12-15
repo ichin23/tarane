@@ -8,8 +8,6 @@ import java.security.MessageDigest
 internal const val OFFICIAL_RELEASE_SHA256 =
     "C3:F1:1E:13:70:0B:02:91:96:A3:88:D5:3D:C4:CC:CE:15:69:6B:95:34:7C:F3:E1:60:1E:F6:43:53:E9:98:71"
 
-internal const val TARANE_SOURCE_URL = "https://github.com/manish0467/tarane"
-
 internal enum class BuildProvenance {
     OFFICIAL,
     FDROID,
@@ -64,5 +62,5 @@ internal fun BuildProvenance.summary(fingerprint: String?): String = when (this)
     }
     BuildProvenance.FDROID -> "F-Droid build · Verified open-source build"
     BuildProvenance.DEBUG -> "Debug build · Local development"
-    BuildProvenance.UNOFFICIAL -> "Unofficial modified build — official Tarane is free at github.com/manish0467/tarane"
+    BuildProvenance.UNOFFICIAL -> "Unofficial modified build — get official Tarane free from its website"
 }

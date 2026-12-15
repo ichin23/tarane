@@ -1,0 +1,5 @@
+- Replaced the Home profile avatar with a clearer Settings gear icon.
+- Compacted the Settings header for easier navigation.
+- Added F-Droid-safe APK signing verification and updated About attribution.
+- Disabled Google dependency metadata in APKs and added deterministic Rust/Gradle build flags.
+- Hardened the Listen Together relay and added Obtainium 1-click install support.

@@ -71,6 +71,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.SnackbarHost
@@ -415,7 +416,7 @@ private fun App(
                                 headerAction = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         HistoryButton { nav.navigate("history") }
-                                        AccountButton(music) { nav.navigate("settings") }
+                                        org.ytm.app.core.GlassIconButton(Icons.Outlined.Settings, "Settings", size = 40.dp) { nav.navigate("settings") }
                                     }
                                 },
                                 topCard = { SignInOffer(music) })

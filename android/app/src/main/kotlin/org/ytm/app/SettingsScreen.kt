@@ -273,22 +273,19 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
                 }
             }
             section("About") {
-                setting("Tarane", "Version GPL-3.0 author manish0467 attribution") {
+                setting("Tarane", "Version GPL-3.0 Manish") {
                     val version = remember(context) {
                         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
                     }
-                    SettingAction("Tarane", "Version $version · by manish0467 · GPL-3.0") {
-                        openLink(TARANE_SOURCE_URL)
-                    }
+                    SettingAction("Tarane", "Version $version · by Manish · GPL-3.0") {}
                 }
                 setting("Build verification", "Signing certificate unofficial build official release") {
                     val fingerprint = remember(context) { context.signingCertificateSha256() }
                     val provenance = remember(context) { context.buildProvenance() }
                     SettingAction("Build verification", provenance.summary(fingerprint)) {
-                        if (provenance == BuildProvenance.UNOFFICIAL) openLink(TARANE_SOURCE_URL)
+                        if (provenance == BuildProvenance.UNOFFICIAL) openLink(TARANE_WEBSITE)
                     }
                 }
-                action("Source code", "GPL-3.0 on GitHub") { openLink(TARANE_SOURCE_URL) }
                 action("Website") { openLink(TARANE_WEBSITE) }
                 action("Share app") { share(context, "Tarane", TARANE_WEBSITE) }
                 action("Privacy policy") { openLink("${TARANE_WEBSITE}privacy/") }
@@ -315,8 +312,14 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp:
     }
     val visibleSections = if (terms.isEmpty()) sections else sections.mapNotNull { it.matching(terms) }
     Column(Modifier.fillMaxSize()) {
-        GlassIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.padding(start = Dimens.gap, top = 4.dp), onClick = close)
-        ScreenHeading("Settings")
+        Row(
+            Modifier.fillMaxWidth().padding(start = Dimens.gap, end = Dimens.gutter, top = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlassIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = close)
+            Text("Settings", style = MaterialTheme.typography.headlineMedium, color = LocalGlass.current.ink)
+        }
         SettingsSearchField(query) {
             query = it
             scope.launch { scroll.scrollTo(0) }
