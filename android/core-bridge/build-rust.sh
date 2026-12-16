@@ -3,6 +3,13 @@ set -euo pipefail
 
 export ANDROID_NDK_HOME="$1"
 export CARGO_TARGET_DIR="$PWD/target/ndk"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
+
+repro_flags="--remap-path-prefix=$PWD=/src --remap-path-prefix=$CARGO_HOME=/cargo --remap-path-prefix=$RUSTUP_HOME=/rustup --remap-path-prefix=$ANDROID_NDK_HOME=/ndk -C link-arg=-Wl,--build-id=none"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$repro_flags"
+
 profile=(--profile android-dev)
 targets=(-t arm64-v8a -t x86_64)
 if [[ "$4" == release ]]; then

@@ -1,9 +1,10 @@
 // The Tarane website's server. Everything is a static file from ./public except:
 //   /api/latest          the newest release: version, date, size, notes (no links)
+//   /api/update          release metadata for the Android updater
 //   /download[/<abi>]    that release's APK (universal by default), streamed through here
 //   /source              the source code of that release, as a .tar.gz
-// so visitors download from this site, and neither the pages nor their requests name the
-// repository the releases come from.
+// The download page serves releases from this site. The Android updater receives the
+// GitHub asset URLs for its download and checksum verification.
 
 const REPO = 'manish0467/tarane';
 const ABIS = ['universal', 'arm64-v8a', 'armeabi-v7a', 'x86_64'];
@@ -15,6 +16,7 @@ export default {
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
     try {
       if (url.pathname === '/api/latest') return await latestJson(ctx);
+      if (url.pathname === '/api/update') return await updateJson(ctx);
       const download = url.pathname.match(/^\/download(?:\/([a-z0-9_-]+))?\/?$/);
       if (download) return await apk(download[1] || 'universal', request, ctx);
       if (url.pathname === '/source' || url.pathname === '/source/') return await source(request, ctx);
@@ -36,7 +38,7 @@ export default {
  */
 async function latest(ctx) {
   const cache = caches.default;
-  const key = new Request('https://cache.internal/tarane/latest-release-v2');
+  const key = new Request('https://cache.internal/tarane/latest-release-v3');
   const hit = await cache.match(key);
   if (hit) return hit.json();
 
@@ -50,7 +52,10 @@ async function latest(ctx) {
   }
   const version = tag.slice(1);
   const base = `https://github.com/${REPO}/releases/download/${tag}`;
-  const assets = ABIS.map((abi) => ({ name: `tarane-${version}-android-${abi}.apk`, url: `${base}/tarane-${version}-android-${abi}.apk`, size: null }));
+  const assets = [
+    ...ABIS.map((abi) => ({ name: `tarane-${version}-android-${abi}.apk`, url: `${base}/tarane-${version}-android-${abi}.apk`, size: null })),
+    { name: 'SHA256SUMS.txt', url: `${base}/SHA256SUMS.txt`, size: null },
+  ];
 
   let notes = '';
   let published = null;
@@ -103,6 +108,26 @@ async function latestJson(ctx) {
     size: release.assets[0].size,
     notes: plainNotes(release.notes),
   } : null;
+  return new Response(JSON.stringify(body), {
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
+  });
+}
+
+/** GitHub-release-compatible JSON for the in-app updater, edge-cached to avoid GitHub's 60 req/hr/IP limit. */
+async function updateJson(ctx) {
+  const release = await latest(ctx);
+  if (!release) return new Response('No release yet.', { status: 404 });
+  const body = {
+    tag_name: release.tag,
+    body: release.notes || '',
+    draft: false,
+    prerelease: false,
+    assets: release.assets.map((a) => ({
+      name: a.name,
+      size: a.size || 0,
+      browser_download_url: a.url,
+    })),
+  };
   return new Response(JSON.stringify(body), {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
   });

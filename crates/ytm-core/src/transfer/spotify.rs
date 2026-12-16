@@ -38,6 +38,8 @@ const HASH_CACHE: &str = "spotify_queries.json";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Track {
+    #[serde(default)]
+    pub uri: Option<String>,
     pub name: String,
     pub artists: Vec<String>,
     /// A file from someone's computer, not a Spotify song: just a title and an artist.
@@ -52,6 +54,15 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn sync_key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let value = match &self.uri {
+            Some(uri) => serde_json::json!(uri),
+            None => serde_json::json!([self.name, self.artists, self.duration]),
+        };
+        format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
+    }
+
     pub fn artist_line(&self) -> String {
         self.artists.join(", ")
     }
@@ -414,7 +425,7 @@ fn parse_track(item: &Value) -> Option<Track> {
     let name = track["name"].as_str()?.trim();
     if track["__typename"] == "LocalTrack" {
         let artists = split_artists(track["artistName"].as_str().unwrap_or_default());
-        return (!name.is_empty()).then(|| Track { name: name.to_owned(), artists, local: true, art: None, duration: None });
+        return (!name.is_empty()).then(|| Track { uri: None, name: name.to_owned(), artists, local: true, art: None, duration: None });
     }
     let artists = track["artists"]["items"].as_array().or(track["artists"].as_array())?;
     let artists: Vec<String> = artists
@@ -429,7 +440,9 @@ fn parse_track(item: &Value) -> Option<Track> {
         .into_iter()
         .find_map(Value::as_u64)
         .map(|ms| ((ms + 500) / 1000) as u32);
-    (!name.is_empty() && !artists.is_empty()).then(|| Track { name: name.to_owned(), artists, local: false, art, duration })
+    let uri = track["uri"].as_str().or(item["itemV2"]["uri"].as_str())
+        .filter(|uri| uri.starts_with("spotify:track:")).map(str::to_owned);
+    (!name.is_empty() && !artists.is_empty()).then(|| Track { uri, name: name.to_owned(), artists, local: false, art, duration })
 }
 
 /// A local file's artist field, which lists every artist in one string.

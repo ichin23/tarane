@@ -1,31 +1,41 @@
 package org.ytm.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import org.ytm.app.update.summary
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.ytm.app.core.LoadState
 import org.ytm.app.core.LoadingRow
+import org.ytm.app.core.active
 import org.ytm.app.core.MusicRepository
 import org.ytm.app.core.ScreenHeading
 import org.ytm.app.account.AccountSection
 import org.ytm.app.core.Dimens
+import org.ytm.app.core.SCREEN_TIMEOUT_CHOICES
+import org.ytm.app.core.SCREEN_TIMEOUT_UNLIMITED
 import org.ytm.app.core.SKIP_CHOICES
 import org.ytm.app.search.clearSearchHistory
 import coil.imageLoader
@@ -35,27 +45,29 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.graphics.Color
 import org.ytm.app.core.GlassIconButton
 import org.ytm.app.core.LocalGlass
+import org.ytm.app.core.HOLD_TO_LIKE_SECONDS
 import org.ytm.app.core.PillSegmentedControl
 import org.ytm.app.core.Shapes
 import org.ytm.app.core.glassFill
 import org.ytm.app.core.ThemeMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import org.ytm.app.core.load
+import org.ytm.app.core.share
+import uniffi.ytm_ffi.aiHelpText
+import uniffi.ytm_ffi.AiProvider
 import uniffi.ytm_ffi.StreamQuality
 
+private const val TARANE_WEBSITE = "https://tarane.gettarane.workers.dev/"
+
 @Composable
-internal fun SettingsScreen(music: MusicRepository, close: () -> Unit) {
+internal fun SettingsScreen(music: MusicRepository, close: () -> Unit, openHelp: (() -> Unit)? = null) {
     val values by music.settings.values.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var licences by remember { mutableStateOf(false) }
+    var choosingScreenTimeout by rememberSaveable { mutableStateOf(false) }
 
     fun change(action: suspend () -> Unit) {
         scope.launch {
@@ -64,68 +76,167 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit) {
     }
 
     val context = LocalContext.current
+    fun openLink(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            message = "No browser is available to open the link."
+        }
+    }
+
     val sharedAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) change { music.settings.sharedDownloads(true) }
         else message = "Storage access is required to share downloads on this Android version."
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        GlassIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.padding(start = Dimens.gap, top = 4.dp), onClick = close)
-        ScreenHeading("Settings")
-        AccountSection(music)
-        val settings = values
-        if (settings == null) {
-            LoadingRow()
-        } else {
-            SettingsGroup("Appearance") {
-                Text("Theme", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 10.dp),
-                    style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
-                val modes = listOf(ThemeMode.SYSTEM to "System", ThemeMode.DARK to "Dark", ThemeMode.LIGHT to "Light")
-                PillSegmentedControl(modes.map { it.second }, modes.indexOfFirst { it.first == settings.theme }.coerceAtLeast(0),
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { change { music.settings.theme(modes[it].first) } }
-                SettingSwitch("Colours from album art", settings.coverColors, subtitle = "Tint the app with the playing song's cover") {
+    var query by rememberSaveable { mutableStateOf("") }
+    val terms = remember(query) { settingSearchTerms(query) }
+    val scroll = rememberScrollState()
+    val hiddenHome by music.homeLayout.hidden.collectAsStateWithLifecycle()
+    val aiKeywords = remember {
+        (listOf(
+            "Enable AI", "API key", "Make a mix", "Steer the radio", "DJ voice",
+            uniffi.ytm_ffi.aiLyricsText("setting"), uniffi.ytm_ffi.aiSearchText("setting"),
+            uniffi.ytm_ffi.aiSingText("setting"), uniffi.ytm_ffi.aiReplayText("write"),
+            uniffi.ytm_ffi.aiPlaylistText("suggest"), uniffi.ytm_ffi.aiJamText("blend"),
+            uniffi.ytm_ffi.aiAboutText("menu"), aiHelpText("title"), uniffi.ytm_ffi.aiDjText("setting"),
+        ) + AiProvider.entries.map { it.label }).joinToString(" ")
+    }
+    val settings = values
+    val sections = buildList {
+        add(SettingsSection("Account", "Google YouTube Music sign in sign out switch channel") { AccountSection(music) })
+        if (settings != null) {
+            section("Appearance") {
+                setting("Theme", "System Dark Light") {
+                    Text("Theme", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 10.dp),
+                        style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
+                    val modes = listOf(ThemeMode.SYSTEM to "System", ThemeMode.DARK to "Dark", ThemeMode.LIGHT to "Light")
+                    PillSegmentedControl(modes.map { it.second }, modes.indexOfFirst { it.first == settings.theme }.coerceAtLeast(0),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { change { music.settings.theme(modes[it].first) } }
+                }
+                toggle("Colours from album art", settings.coverColors, subtitle = "Tint the app with the playing song's cover") {
                     change { music.settings.coverColors(it) }
                 }
-                SettingSwitch("Reduce motion", settings.reduceMotion, subtitle = "Keep the player backdrop and placeholders still") {
+                toggle("Reduce motion", settings.reduceMotion, subtitle = "Keep the player backdrop and placeholders still") {
                     change { music.settings.reduceMotion(it) }
                 }
             }
-            SettingsGroup("Skip buttons") {
-                // The notification, lock screen and player jump back or forward by these.
-                val labels = SKIP_CHOICES.map { "${it}s" }
-                Text("Skip back", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
-                PillSegmentedControl(labels, SKIP_CHOICES.indexOf(settings.skipBackSeconds).coerceAtLeast(0),
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { change { music.settings.skipBack(SKIP_CHOICES[it]) } }
-                Text("Skip forward", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
-                PillSegmentedControl(labels, SKIP_CHOICES.indexOf(settings.skipForwardSeconds).coerceAtLeast(0),
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) { change { music.settings.skipForward(SKIP_CHOICES[it]) } }
+            section("Screen timeout") {
+                toggle(
+                    "Keep screen on",
+                    settings.keepScreenOn,
+                    subtitle = if (settings.keepScreenOn) "While Tarane is open" else "Use your phone’s screen timeout",
+                    keywords = if (settings.keepScreenOn) null else "Idle timeout",
+                ) { change { music.settings.keepScreenOn(it) } }
+                if (settings.keepScreenOn) {
+                    action("Idle timeout", screenTimeoutLabel(settings.screenTimeoutMinutes)) {
+                        choosingScreenTimeout = true
+                    }
+                }
             }
-            SettingsGroup("Playback") {
-                SettingSwitch("Autoplay", settings.autoplay, subtitle = "When the queue ends, keep playing similar songs") {
+            section("Skip buttons") {
+                val labels = SKIP_CHOICES.map { "${it}s" }
+                setting("Skip back", "Rewind") {
+                    Text("Skip back", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
+                    PillSegmentedControl(labels, SKIP_CHOICES.indexOf(settings.skipBackSeconds).coerceAtLeast(0),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { change { music.settings.skipBack(SKIP_CHOICES[it]) } }
+                }
+                setting("Skip forward", "Fast forward") {
+                    Text("Skip forward", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
+                    PillSegmentedControl(labels, SKIP_CHOICES.indexOf(settings.skipForwardSeconds).coerceAtLeast(0),
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) { change { music.settings.skipForward(SKIP_CHOICES[it]) } }
+                }
+            }
+            section("Playback") {
+                toggle("Autoplay", settings.autoplay, subtitle = "When the queue ends, keep playing similar songs") {
                     change { music.settings.autoplay(it) }
                 }
-                SettingSwitch("High quality on Wi-Fi", settings.quality == StreamQuality.HIGH) { change { music.settings.quality(it) } }
-                SettingSwitch("High quality on mobile data", settings.mobileQuality == StreamQuality.HIGH,
+                setting("Crossfade", "Blend songs DJ-style") {
+                    Text("Crossfade", Modifier.padding(start = 16.dp, top = 14.dp),
+                        style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
+                    Text("Songs blend into the next, DJ-style, each at its own matched loudness. Off in a Jam.",
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.bodySmall, color = LocalGlass.current.inkDim)
+                    PillSegmentedControl(org.ytm.app.core.CROSSFADE_CHOICES.map { if (it == 0) "Off" else "${it}s" },
+                        org.ytm.app.core.CROSSFADE_CHOICES.indexOf(settings.crossfadeSeconds).coerceAtLeast(0),
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                        change { music.settings.crossfade(org.ytm.app.core.CROSSFADE_CHOICES[it]) }
+                    }
+                }
+                toggle("Tap the playing song to pause", settings.tapToToggle,
+                    subtitle = "Tapping the song that's playing (in a list, on its cover, or Play on a one-song album or playlist) pauses or resumes it instead of starting it over") {
+                    change { music.settings.tapToToggle(it) }
+                }
+                toggle("Hold to like songs", settings.holdToLike,
+                    subtitle = "Hold a song row to add it to Liked songs. Release sooner to start playlist selection.",
+                    keywords = if (settings.holdToLike) null else "Hold duration") {
+                    change { music.settings.holdToLike(it) }
+                }
+                if (settings.holdToLike) setting("Hold duration") {
+                    Text("Hold duration", Modifier.padding(start = 16.dp, top = 8.dp, bottom = 6.dp),
+                        style = MaterialTheme.typography.titleSmall, color = LocalGlass.current.ink)
+                    PillSegmentedControl(HOLD_TO_LIKE_SECONDS.map { "${it}s" },
+                        HOLD_TO_LIKE_SECONDS.indexOf(settings.holdToLikeSeconds),
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                        change { music.settings.holdToLikeSeconds(HOLD_TO_LIKE_SECONDS[it]) }
+                    }
+                }
+                // What's snoozed (from a song's menu, Snooze…), each with when it ends and a way to end it now.
+                val snoozes = settings.snoozed.active()
+                if (snoozes.isNotEmpty()) setting("Snoozed", snoozes.joinToString(" ") { it.label }) {
+                    androidx.compose.material3.Text("Snoozed", Modifier.padding(start = 16.dp, top = 12.dp),
+                        style = androidx.compose.material3.MaterialTheme.typography.titleSmall)
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    snoozes.forEach { snooze ->
+                        androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                                androidx.compose.material3.Text(snooze.label, maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                androidx.compose.material3.Text(
+                                    (if (snooze.kind == org.ytm.app.core.Snooze.Kind.SONG) "Song" else "Artist") + " · until " +
+                                        android.text.format.DateUtils.formatDateTime(context, snooze.until,
+                                            android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_ABBREV_MONTH),
+                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                    color = org.ytm.app.core.LocalGlass.current.inkDim)
+                            }
+                            androidx.compose.material3.TextButton(onClick = { change { music.settings.wake(snooze.kind, snooze.id) } }) {
+                                androidx.compose.material3.Text("Wake")
+                            }
+                        }
+                    }
+                }
+                toggle("High quality on Wi-Fi", settings.quality == StreamQuality.HIGH) { change { music.settings.quality(it) } }
+                toggle("High quality on mobile data", settings.mobileQuality == StreamQuality.HIGH,
                     subtitle = "Uses more data; standard is lighter on your plan") { change { music.settings.mobileQuality(it) } }
-                SettingSwitch("Skip silence", settings.skipSilence, subtitle = "Trim quiet gaps, handy for podcasts") {
+                toggle("Skip silence", settings.skipSilence, subtitle = "Trim quiet gaps, handy for podcasts") {
                     change { music.settings.skipSilence(it) }
                 }
-                SettingSwitch("Volume normalization", settings.normalize) { change { music.settings.normalize(it) } }
-                SettingSwitch("Skip SponsorBlock segments", settings.sponsorBlock) { change { music.settings.sponsorBlock(it) } }
+                toggle("Volume normalization", settings.normalize) { change { music.settings.normalize(it) } }
+                toggle("Skip SponsorBlock segments", settings.sponsorBlock) { change { music.settings.sponsorBlock(it) } }
+                toggle(
+                    "YouTube watch history",
+                    settings.youtubeHistory,
+                    subtitle = "Sends songs you play to your signed-in YouTube account. Turn it on to help YouTube Music personalize recommendations. Off by default.",
+                ) { change { music.settings.youtubeHistory(it) } }
             }
-            SettingsGroup("Live lyrics") { LiveLyricsSetting(music, settings.liveLyrics) }
-            SettingsGroup("Browsing") {
-                SettingSwitch("Hide explicit songs", settings.hideExplicit) { change { music.settings.explicit(it) } }
-                SettingSwitch("Show podcasts", settings.podcasts) { change { music.settings.podcasts(it) } }
-                CountrySetting(music, settings.country)
+            section("Live lyrics") {
+                setting("Live lyrics", "Floating island display over other apps") { LiveLyricsSetting(music, settings.liveLyrics) }
             }
-            SettingsGroup("Song cache") { SongCacheSetting(music, settings.songCacheMb) }
-            SettingsGroup("Downloads") {
-                StorageLimitSetting(music, settings.storageLimitMb)
-                SettingSwitch("Wi-Fi only downloads", settings.wifiDownloads) { change { music.settings.wifiDownloads(it) } }
-                SettingSwitch("Save downloads to shared music", settings.sharedDownloads, subtitle = "Visible to other music apps") { enabled ->
+            section("Browsing") {
+                toggle("Hide explicit songs", settings.hideExplicit) { change { music.settings.explicit(it) } }
+                toggle("Show podcasts", settings.podcasts) { change { music.settings.podcasts(it) } }
+                setting("Country", "Region") { CountrySetting(music, settings.country) }
+            }
+            section("Song cache") {
+                setting("Keep played songs", "Clear song cache offline storage") { SongCacheSetting(music, settings.songCacheMb) }
+            }
+            section("Downloads") {
+                setting("Download limit", "Storage space") { StorageLimitSetting(music, settings.storageLimitMb) }
+                toggle("Wi-Fi only downloads", settings.wifiDownloads) { change { music.settings.wifiDownloads(it) } }
+                toggle("Save downloads to shared music", settings.sharedDownloads, subtitle = "Visible to other music apps") { enabled ->
                     val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
                     if (enabled && Build.VERSION.SDK_INT < 29 &&
                         ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
@@ -133,12 +244,27 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit) {
                     } else change { music.settings.sharedDownloads(enabled) }
                 }
             }
-            SettingsGroup("Scrobbling") { ScrobbleSettings(music, settings) }
-            SettingsGroup("Storage") {
-                SettingAction("Clear search history", "Forget the searches kept on this phone") {
+            add(SettingsSection("Sync", "Sync with Google Drive sync now disconnect") { DriveSyncSettings(music) })
+            add(SettingsSection("Settings backup", "Export settings import settings") { SettingsBackup(music.settings) })
+            if (hiddenHome.isNotEmpty()) section("Hidden Home sections") {
+                hiddenHome.sorted().forEach { section ->
+                    action(section, "Show on Home") { music.homeLayout.restore(section) }
+                }
+            }
+            if (openHelp != null && settings.aiHelp) {
+                section("Help") {
+                    action(aiHelpText("title"), aiHelpText("disclaimer"), action = openHelp)
+                }
+            }
+            add(SettingsSection("AI · Beta", aiKeywords) { AiSettings(music, settings) })
+            section("Scrobbling") {
+                setting("Enable scrobbling", "Last.fm ListenBrainz sign in token") { ScrobbleSettings(music, settings) }
+            }
+            section("Storage") {
+                action("Clear search history", "Forget the searches kept on this phone") {
                     change { clearSearchHistory(context); message = "Search history cleared." }
                 }
-                SettingAction("Clear image cache", "Covers download again as you browse") {
+                action("Clear image cache", "Covers download again as you browse") {
                     change {
                         @OptIn(coil.annotation.ExperimentalCoilApi::class)
                         context.imageLoader.let { loader -> loader.memoryCache?.clear(); loader.diskCache?.clear() }
@@ -146,34 +272,78 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit) {
                     }
                 }
             }
-            SettingsGroup("About") {
-                val version = remember(context) {
-                    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+            section("About") {
+                setting("Tarane", "Version GPL-3.0 Manish") {
+                    val version = remember(context) {
+                        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+                    }
+                    SettingAction("Tarane", "Version $version · by Manish · GPL-3.0") {}
                 }
-                SettingAction("Tarane", "Version $version · GPL-3.0") {}
+                setting("Build verification", "Signing certificate unofficial build official release") {
+                    val fingerprint = remember(context) { context.signingCertificateSha256() }
+                    val provenance = remember(context) { context.buildProvenance() }
+                    SettingAction("Build verification", provenance.summary(fingerprint)) {
+                        if (provenance == BuildProvenance.UNOFFICIAL) openLink(TARANE_WEBSITE)
+                    }
+                }
+                action("Website") { openLink(TARANE_WEBSITE) }
+                action("Share app") { share(context, "Tarane", TARANE_WEBSITE) }
+                action("Privacy policy") { openLink("${TARANE_WEBSITE}privacy/") }
                 // F-Droid's build has no updater of its own: F-Droid updates it.
                 if (org.ytm.app.BuildConfig.SELF_UPDATE) {
-                    val update by org.ytm.app.update.Updater.state.collectAsStateWithLifecycle()
-                    SettingAction("Check for updates", update.summary()) {
-                        if (update.update != null) org.ytm.app.update.Updater.showDialog()
-                        else org.ytm.app.update.Updater.check(context, manual = true)
+                    setting("Check for updates") {
+                        val update by org.ytm.app.update.Updater.state.collectAsStateWithLifecycle()
+                        SettingAction("Check for updates", update.summary()) {
+                            if (update.update != null) org.ytm.app.update.Updater.showDialog()
+                            else org.ytm.app.update.Updater.check(context, manual = true)
+                        }
                     }
-                    var automatic by remember { mutableStateOf(org.ytm.app.update.Updater.automatic(context)) }
-                    SettingSwitch("Check for updates automatically", automatic,
-                        subtitle = "Once a day, asks GitHub whether a newer Tarane is out") {
-                        automatic = it
-                        org.ytm.app.update.Updater.setAutomatic(context, it)
+                    setting("Check for updates automatically") {
+                        var automatic by remember { mutableStateOf(org.ytm.app.update.Updater.automatic(context)) }
+                        SettingSwitch("Check for updates automatically", automatic) {
+                            automatic = it
+                            org.ytm.app.update.Updater.setAutomatic(context, it)
+                        }
                     }
                 }
-                SettingSwitch("Count me in \"listening now\"", settings.listeningCount,
-                    subtitle = "While music plays, adds one to the live count on the Tarane website. " +
-                        "Sends only a random number that changes each time the app starts") {
-                    change { music.settings.listeningCount(it) }
-                }
-                SettingAction("Licences", "Inter typeface: SIL Open Font License 1.1") { licences = true }
+                action("Licences", "Inter typeface: SIL Open Font License 1.1") { licences = true }
             }
         }
-        message?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = LocalGlass.current.inkDim) }
+    }
+    val visibleSections = if (terms.isEmpty()) sections else sections.mapNotNull { it.matching(terms) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = Dimens.gap, end = Dimens.gutter, top = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlassIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = close)
+            Text("Settings", style = MaterialTheme.typography.headlineMedium, color = LocalGlass.current.ink)
+        }
+        SettingsSearchField(query) {
+            query = it
+            scope.launch { scroll.scrollTo(0) }
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(bottom = 24.dp)) {
+            visibleSections.forEach { section ->
+                key(section.title) {
+                    if (section.grouped) SettingsGroup(section.title) {
+                        section.rows.forEach { row -> key(row.title) { row.content() } }
+                    } else {
+                        section.rows.forEach { it.content() }
+                    }
+                }
+            }
+            if (settings == null) LoadingRow()
+            else if (visibleSections.isEmpty()) org.ytm.app.core.MessageRow("No settings match your search.")
+            message?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = LocalGlass.current.inkDim) }
+        }
+    }
+    if (settings?.keepScreenOn == true && choosingScreenTimeout) {
+        ScreenTimeoutPicker(settings.screenTimeoutMinutes, dismiss = { choosingScreenTimeout = false }) { minutes ->
+            choosingScreenTimeout = false
+            change { music.settings.screenTimeoutMinutes(minutes) }
+        }
     }
     if (licences) {
         val context = LocalContext.current
@@ -192,6 +362,38 @@ internal fun SettingsScreen(music: MusicRepository, close: () -> Unit) {
             confirmButton = { TextButton(onClick = { licences = false }) { Text("Close") } },
         )
     }
+}
+
+private fun screenTimeoutLabel(minutes: Int): String = when (minutes) {
+    SCREEN_TIMEOUT_UNLIMITED -> "No limit"
+    1 -> "1 minute"
+    else -> "$minutes minutes"
+}
+
+@Composable
+private fun ScreenTimeoutPicker(selectedMinutes: Int, dismiss: () -> Unit, select: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Idle timeout") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                Text("After this much time without interaction, your phone’s screen timeout takes over.")
+                SCREEN_TIMEOUT_CHOICES.forEach { minutes ->
+                    val selected = minutes == selectedMinutes
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected, role = Role.RadioButton) { select(minutes) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(screenTimeoutLabel(minutes))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 /** A titled glass card holding related settings. */

@@ -15,8 +15,9 @@
         </intent>
     </queries>
     <application android:name="org.ytm.app.core.YtmApplication" android:label="@string/app_name" android:icon="@mipmap/tarane_icon" android:roundIcon="@mipmap/tarane_icon_round"
-        android:allowBackup="false" android:theme="@style/Theme.Ytm">
-        <activity android:name=".MainActivity" android:launchMode="singleTop" android:exported="true">
+        android:allowBackup="true" android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules" android:theme="@style/Theme.Ytm">
+        <activity android:name=".MainActivity" android:windowSoftInputMode="adjustResize" android:launchMode="singleTop" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -45,14 +46,10 @@
             </intent-filter>
         </activity>
         <receiver android:name=".update.UpdateReceiver" android:exported="false" />
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/story_share_paths" />
+        <!-- Share images and lyric story cards, shared to Instagram, WhatsApp and the like. -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
         </provider>
     </application>
 </manifest>

@@ -71,16 +71,24 @@ class YtmApplication : Application() {
                 }
             },
         )
+        // Connected to Google Drive: sync now, and keep syncing in the background.
+        music.drive.schedule(this)
     }
 }
 
 class MusicRepository internal constructor(private val application: Application) {
-    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val settings = PlaybackSettings(application, applicationScope)
+    val playlistResume by lazy { PlaylistResume(application) }
+    val homeLayout by lazy { HomeLayout(application) }
     val downloads by lazy { DownloadRepository(application, settings) { songCache } }
     val songCache by lazy { SongCache(application, settings) }
     val spotifyTransfers by lazy { SpotifyTransfers(application) }
     val plays by lazy { PlayLog(application) }
+    /** The play log in the user's Google Drive, when they connect it (Settings › Sync). */
+    val drive by lazy { DriveSync(application, plays, sessions, applicationScope) }
+    /** Listening sessions saved as playlists, on the phone and in Drive when it's connected. */
+    val sessions by lazy { SavedSessions(application) }
     /** Likes and playlist changes made offline, sent when there's a connection. */
     val edits by lazy { OfflineEdits(application, this) }
 
@@ -168,6 +176,12 @@ class MusicRepository internal constructor(private val application: Application)
 
     private val nativeEvents = MutableSharedFlow<ClientEvent>(extraBufferCapacity = 16)
     val events = nativeEvents.asSharedFlow()
+    private val rejection = MutableStateFlow(false)
+    /** YouTube turned the saved sign-in down; until signing in again, or out. */
+    val sessionRejected = rejection.asStateFlow()
+
+    /** The sign-in was replaced or removed: nothing rejected any more. */
+    fun sessionReplaced() { rejection.value = false }
     private val revisions = MutableStateFlow(0L)
     val accountRevision = revisions.asStateFlow()
     // Pages reload when the account, podcasts or the country they're picked for change.
@@ -200,6 +214,7 @@ class MusicRepository internal constructor(private val application: Application)
             web = browser,
             events = object : ClientEvents {
                 override fun onEvent(event: ClientEvent) {
+                    if (event == ClientEvent.SESSION_REJECTED) rejection.value = true
                     nativeEvents.tryEmit(event)
                 }
             },
@@ -226,16 +241,41 @@ class MusicRepository internal constructor(private val application: Application)
 
     fun playlistsChanged() { playlistRevisions.update { it + 1 } }
 
+    suspend fun playlistTracks(id: String): List<Track> {
+        val revision = accountRevision.value
+        val client = client()
+        val first = client.playlist(id)
+        var cursor = first.continuation
+        try {
+            val songs = try { first.collection.entries.map { it.track }.toMutableList() }
+                finally { first.collection.destroy() }
+            while (true) {
+                val current = cursor ?: break
+                check(accountRevision.value == revision) { "The account changed. Try again." }
+                val page = client.playlistMore(current)
+                cursor = page.continuation
+                current.destroy()
+                songs += page.entries.map { it.track }
+            }
+            check(accountRevision.value == revision) { "The account changed. Try again." }
+            return songs
+        } finally {
+            cursor?.destroy()
+        }
+    }
+
     suspend fun signOut() {
         client().signOut(SignInSite.GOOGLE)
+        sessionReplaced()
         accountChanged()
     }
 
-    suspend fun resolve(videoId: String, quality: StreamQuality): StreamInfo {
+    suspend fun resolve(videoId: String, quality: StreamQuality, rejectedHls: Boolean? = null): StreamInfo {
         val client = client()
         val start = SystemClock.elapsedRealtime()
         try {
-            val result = client.resolveStream(videoId, quality)
+            val result = if (rejectedHls == null) client.resolveStream(videoId, quality)
+                else client.resolveAlternateStream(videoId, rejectedHls)
             val elapsed = SystemClock.elapsedRealtime() - start
             val hls = result.source is StreamSource.Hls
             Log.i("YtmApp", "resolve mime=${result.mime} itag=${result.itag} hls=$hls latencyMs=$elapsed")

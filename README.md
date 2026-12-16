@@ -29,17 +29,17 @@ about what you play or search is sent.
 - A 10-band equalizer with presets, and a now-playing widget for the home screen.
 - **Listen together:** start a room, share the link, and everyone hears the same song at the same moment.
   Jam stats show who you listen with most and for how long, and History keeps what each Jam played.
-- Recognize the song playing around you, skip the non-music parts of music videos (SponsorBlock), and scrobble to Last.fm or ListenBrainz.
+- Skip the non-music parts of music videos (SponsorBlock), and scrobble to Last.fm or ListenBrainz.
 - Bring playlists over from Spotify.
 - Android Auto: browse Home, your Library and Downloads in the car, search, or ask for a song by voice.
 
 ## Install
 
 Download the APK from the [latest release](https://github.com/manish0467/tarane/releases/latest)
-(`android-universal` works on every phone; `arm64-v8a` is smaller and fits most). Android 8.0 or newer.
+(`android-universal` works on every phone; `arm64-v8a` is smaller and fits most), or get automatic updates with
+[Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/manish0467/tarane). Android 8.0 or newer.
 
-Every release is signed with the same key, so an update installs over the app you have. Its
-SHA-256 certificate fingerprint is:
+Every release is signed with the same key, so an update installs over the app you have. Verify downloads with `SHA256SUMS.txt` on the release page; the signing certificate SHA-256 fingerprint is:
 
 ```
 C3:F1:1E:13:70:0B:02:91:96:A3:88:D5:3D:C4:CC:CE:15:69:6B:95:34:7C:F3:E1:60:1E:F6:43:53:E9:98:71
@@ -83,14 +83,15 @@ Release signing and publishing: [docs/android/RELEASE.md](docs/android/RELEASE.m
 Tarane is built on [ytm-rs](https://github.com/grapedjuice/ytm-rs) by grapedjuice and its
 contributors, whose Rust core, translations and Android work it continues. Also:
 
+- [Pedro Manoel (@ichin23)](https://github.com/ichin23) added opt-in YouTube watch history on Android and improved its handling of account checks, opt-out, and retries.
 - Signed-in stream URLs are decoded with yt-dlp's [EJS](https://github.com/yt-dlp/ejs) solver running in QuickJS.
 - Synced lyrics come from [Better Lyrics](https://github.com/better-lyrics).
 - Word meanings come from [Wiktionary](https://www.wiktionary.org/) (CC BY-SA 4.0), through the [Free Dictionary API](https://freedictionaryapi.com/).
-- Song recognition uses code from [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0).
+- Song recognition, in the core though not yet in the app (see [ROADMAP.md](ROADMAP.md)), uses code from [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0).
 - The relay is built with [workers-rs](https://github.com/cloudflare/workers-rs) on Cloudflare Durable Objects.
 
 Tarane isn't made by, or connected with, YouTube or Google.
 
-## License
+## License & Brand
 
-[GPL-3.0](LICENSE), like ytm-rs.
+Source code is licensed under [GPL-3.0](LICENSE) (see [NOTICE](NOTICE)), like ytm-rs. The **Tarane** and **Tansen** names, icon, and `app.tarane` identity are covered by [TRADEMARK.md](TRADEMARK.md).

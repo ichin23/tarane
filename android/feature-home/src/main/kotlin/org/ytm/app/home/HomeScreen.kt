@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -12,6 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.BlendMode
@@ -29,6 +31,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.padding
 import org.ytm.app.core.GlassChip
+import org.ytm.app.core.GlassIconButton
 import org.ytm.app.core.LocalGlass
 import org.ytm.app.core.QuickPicksGrid
 import org.ytm.app.core.SkeletonRows
@@ -39,8 +42,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -79,6 +88,8 @@ private class HomeViewModel(private val music: MusicRepository) : ViewModel() {
     private var filter: String? = null
     /** Recently played songs for "Jump back in"; empty when signed out or unavailable. */
     val recent = MutableStateFlow<List<uniffi.ytm_ffi.Track>>(emptyList())
+    /** "On this day": earlier days' listening from this phone's play log, offline too. */
+    val memories = MutableStateFlow<List<org.ytm.app.core.Memory>>(emptyList())
 
     init {
         viewModelScope.launch {
@@ -94,6 +105,9 @@ private class HomeViewModel(private val music: MusicRepository) : ViewModel() {
             mutable.value = HomeState(content = load { music.client().home(params) })
         }
         // Only on the unfiltered feed: a mood chip asks for that mood, not for what you played.
+        if (params == null) viewModelScope.launch {
+            memories.value = (load { org.ytm.app.core.OnThisDay.load(music.plays) } as? LoadState.Ready)?.value.orEmpty()
+        }
         if (params == null) viewModelScope.launch {
             recent.value = (load { music.client().history() } as? LoadState.Ready)?.value
                 .orEmpty().distinctBy { it.id }.take(12)
@@ -135,7 +149,10 @@ fun HomeScreen(
     music: MusicRepository,
     onTarget: (Target) -> Unit,
     openOfflineMix: () -> Unit = {},
+    openHistory: (() -> Unit)? = null,
     headerAction: (@Composable () -> Unit)? = null,
+    /** A card under the heading, such as the offer to sign in; it hides itself when it has nothing to say. */
+    topCard: (@Composable () -> Unit)? = null,
 ) {
     val model = viewModel { HomeViewModel(music) }
     val hideExplicit = LocalHideExplicit.current
@@ -144,6 +161,11 @@ fun HomeScreen(
     val list = rememberLazyListState()
     val loaded = (state.content as? LoadState.Ready)?.value
     val recent by model.recent.collectAsStateWithLifecycle()
+    val memories by model.memories.collectAsStateWithLifecycle()
+    val pins by music.homeLayout.pins.collectAsStateWithLifecycle()
+    val hidden by music.homeLayout.hidden.collectAsStateWithLifecycle()
+    val pinnedSongs = pins.mapNotNull { (it.target as? Target.Song)?.track?.id }.toSet()
+    val recents = recent.filterNot { it.id in pinnedSongs }
     val pull = rememberPullToRefreshState()
     // Offline (or when Home can't load), the songs on the phone come first: a mix to play, and the songs.
     val online by music.isOnline.collectAsStateWithLifecycle()
@@ -189,9 +211,29 @@ fun HomeScreen(
         ) {
         LazyColumn(state = list, contentPadding = chromePadding()) {
             item { ScreenHeading(greeting(), action = headerAction) }
+            topCard?.let { card -> item(key = "top-card") { card() } }
+            val chips = loaded?.chips.orEmpty()
+            if (chips.isNotEmpty()) item(key = "mood-filters") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = Dimens.gutter, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(chips) { chip ->
+                        GlassChip(chip.title, chip.selected) { model.refresh(chip.params) }
+                    }
+                }
+            }
+            if (memories.isNotEmpty() && "Listening memories" !in hidden) item(key = "on-this-day") {
+                OnThisDayCard(memories) { music.homeLayout.hide("Listening memories") }
+            }
             if (offline && onPhone.isNotEmpty()) {
                 item { OfflineMixCard(onPhone, online, openOfflineMix) }
                 item { QuickPicksGrid("On this phone", onPhone.take(24)) }
+            }
+            if ((pins.isNotEmpty() || recents.isNotEmpty()) && "Jump back in" !in hidden) item(key = "jump-back-in") {
+                HomeSectionHeader("Jump back in", { music.homeLayout.hide("Jump back in") }, openHistory)
+                CardShelf("Pinned", pins, onTarget, header = {})
+                QuickPicksGrid("Recent", recents, rows = 2, header = {})
             }
             when (val result = state.content) {
                 LoadState.Loading -> item { Column { SkeletonRows(4); SkeletonShelf(); SkeletonShelf() } }
@@ -202,25 +244,19 @@ fun HomeScreen(
                 }
                 is LoadState.Ready -> {
                     val page = result.value
-                    if (page.chips.isNotEmpty()) item {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = Dimens.gutter),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(page.chips) { chip ->
-                                GlassChip(chip.title, chip.selected) { model.refresh(chip.params) }
-                            }
-                        }
-                    }
-                    if (recent.size >= 4) item { QuickPicksGrid("Jump back in", recent, rows = 2) }
                     if (page.shelves.isEmpty()) item { MessageRow("No music to show here yet.") }
                     page.shelves.forEach { shelf ->
+                        if (shelf.title in hidden) return@forEach
                         when (val kind = shelf.kind) {
                             is ShelfKind.Cards -> if (kind.cards.isNotEmpty()) item {
-                                CardShelf(shelf.title, kind.cards, onTarget)
+                                CardShelf(shelf.title, kind.cards, onTarget, header = {
+                                    HomeSectionHeader(shelf.title, { music.homeLayout.hide(shelf.title) })
+                                })
                             }
                             is ShelfKind.Songs -> if (kind.tracks.visibleSongIndices(hideExplicit).isNotEmpty()) item {
-                                QuickPicksGrid(shelf.title, kind.tracks)
+                                QuickPicksGrid(shelf.title, kind.tracks, header = {
+                                    HomeSectionHeader(shelf.title, { music.homeLayout.hide(shelf.title) })
+                                })
                             }
                         }
                     }
@@ -229,6 +265,27 @@ fun HomeScreen(
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun HomeSectionHeader(title: String, hide: () -> Unit, history: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(start = Dimens.gutter, end = Dimens.gutter, top = 18.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1)
+        if (history != null) GlassChip("History", selected = false, onClick = history)
+        HomeSectionMenu(hide)
+    }
+}
+
+@Composable
+internal fun HomeSectionMenu(hide: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        GlassIconButton(Icons.Filled.MoreHoriz, "Section options", size = 36.dp) { menu = true }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("Hide from Home") }, onClick = { menu = false; hide() })
         }
     }
 }
@@ -269,7 +326,7 @@ private fun OfflineMixCard(songs: List<uniffi.ytm_ffi.Track>, online: Boolean, o
             }
         }
         androidx.compose.foundation.layout.Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            org.ytm.app.core.GlowButton("Play", Icons.Filled.PlayArrow) { actions.play(songs, 0) }
+            org.ytm.app.core.PlayButton(songs, 0)
             org.ytm.app.core.GlassButton("Shuffle", Icons.Filled.Shuffle) { actions.playShuffled(songs) }
         }
     }

@@ -1,0 +1,27 @@
+Tarane — YouTube Music & Podcasts for Android
+Copyright (C) 2026 manish0467
+https://github.com/manish0467/tarane
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details (LICENSE).
+
+Attribution & Redistribution Requirements (GPL-3.0 §4–§5):
+- Retain all copyright, license, and attribution notices.
+- Clearly mark modified versions as changed and date any changes.
+- Provide the complete corresponding source code under GPL-3.0 for any
+  distributed binary.
+- Follow TRADEMARK.md: forks and modified builds must not use the Tarane
+  or Tansen names, icon, or app.tarane application ID.
+
+Third-Party & Upstream Notices:
+- Built on ytm-rs (GPL-3.0) by grapedjuice and contributors: https://github.com/grapedjuice/ytm-rs
+- Vosk offline speech recognition models (Apache-2.0): https://alphacephei.com/vosk/models
+- Media3 / ExoPlayer (Apache-2.0): https://github.com/androidx/media
+- Rust crates and Android dependencies: see Cargo.lock and android/gradle/libs.versions.toml

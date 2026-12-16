@@ -1,7 +1,9 @@
 package org.ytm.app.core
 
 import android.app.Application
+import android.content.Context
 import android.util.Log
+import androidx.core.content.edit
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CancellationException
@@ -16,32 +18,40 @@ import uniffi.ytm_ffi.YtmClient
  *
  * Neon's Data API takes only signed requests, so each recording first asks Neon Auth for a
  * short-lived anonymous token. That token can call `tarane_record_sign_in` and nothing else.
+ * The last successfully recorded email and app version are cached on the phone.
  */
 internal object SignUps {
     /** The Neon project's (tarane) Data API and Neon Auth; empty turns recording off. */
     private const val DATA_API = "https://ep-lively-bread-biyn3xdl.apirest.c-5.ap-southeast-1.aws.neon.tech/neondb/rest/v1"
     private const val AUTH = "https://ep-lively-bread-biyn3xdl.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth"
+    private const val PREFS = "tarane_signups"
 
     suspend fun record(application: Application, client: YtmClient) {
         if (DATA_API.isEmpty() || AUTH.isEmpty()) return
         try {
             val email = client.accountEmail() ?: return
-            val name = client.account()?.name
-            val handle = runCatching { client.channels().list.firstOrNull()?.handle }.getOrNull()
             val version = runCatching {
                 application.packageManager.getPackageInfo(application.packageName, 0).versionName
             }.getOrNull()
+            val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString("email", null) == email && prefs.getString("version", null) == version) return
+
+            val name = client.account()?.name
+            val handle = runCatching { client.channels().list.firstOrNull()?.handle }.getOrNull()
             val body = JSONObject()
                 .put("p_email", email)
                 .put("p_name", name ?: JSONObject.NULL)
                 .put("p_handle", handle ?: JSONObject.NULL)
                 .put("p_app_version", version ?: JSONObject.NULL)
                 .toString()
-            withContext(Dispatchers.IO) {
+            val recorded = withContext(Dispatchers.IO) {
                 val token = request("$AUTH/token/anonymous", null, null)
                     ?.let { JSONObject(it).optString("token") }?.takeIf { it.isNotEmpty() }
-                    ?: return@withContext
-                request("$DATA_API/rpc/tarane_record_sign_in", token, body)
+                    ?: return@withContext false
+                request("$DATA_API/rpc/tarane_record_sign_in", token, body) != null
+            }
+            if (recorded) {
+                prefs.edit { putString("email", email); putString("version", version) }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

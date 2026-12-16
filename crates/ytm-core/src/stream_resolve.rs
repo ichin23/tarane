@@ -354,6 +354,24 @@ impl Player<'_> {
         }
     }
 
+    /// Try the other transport when a resolved media URL is refused during transfer.
+    pub async fn resolve_alternate(&self, video_id: &str, rejected_hls: bool, download: bool) -> anyhow::Result<AudioSource> {
+        if !rejected_hls {
+            return self.source(Source::VisionOsHls, video_id, false).await;
+        }
+        match self.resolve_from(Source::VisionOs, video_id, !download).await {
+            Ok(audio) => Ok(audio),
+            Err(primary) => {
+                if self.api.account().is_some()
+                    && let Ok(audio) = self.resolve_from(Source::WebMusic, video_id, !download).await
+                {
+                    return Ok(audio);
+                }
+                self.source(Source::IosProducer, video_id, false).await.or(Err(primary))
+            }
+        }
+    }
+
     /// Portable playback: try the configured audio source order, then HLS if
     /// progressive playback cannot be resolved.
     pub async fn resolve(&self, video_id: &str, high_quality: bool) -> anyhow::Result<AudioSource> {

@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
+use futures_util::{StreamExt, stream};
 
 use crate::{AbortOnDrop, YtmClient, YtmError, run};
 use ytm_core::{
@@ -32,6 +33,15 @@ pub struct TransferResult {
     pub not_found: Vec<String>,
     pub skipped: u64,
     pub error: Option<String>,
+    pub playlist_ids: Vec<String>,
+    pub imported_keys: Vec<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SpotifySyncResult {
+    pub added: u64,
+    pub imported_keys: Vec<String>,
+    pub unmatched: u64,
 }
 
 #[uniffi::export]
@@ -106,6 +116,66 @@ impl YtmClient {
                    .map(|(track,_)| format!("{} · {}", track.name, track.artist_line())).collect(),
                 skipped: job.not_songs as u64,
                 error: match &job.phase { Phase::Failed(message) => Some(message.clone()), _ => None },
+                playlist_ids: job.summary.as_ref().map(|s| s.playlists.clone()).unwrap_or_default(),
+                imported_keys: job.tracks.iter().zip(&job.results).filter(|(_, result)| result.track().is_some())
+                    .map(|(track, _)| track.sync_key()).collect(),
+            })
+        }).await
+    }
+
+    /// Append newly matched Spotify tracks to a previously imported playlist.
+    pub async fn sync_spotify(
+        self: Arc<Self>,
+        spotify_id: String,
+        playlist_id: String,
+        imported_keys: Vec<String>,
+        expected_epoch: u64,
+    ) -> Result<SpotifySyncResult, YtmError> {
+        run(async move {
+            let _single = self.transfer_lock.try_lock().map_err(|_| YtmError::InvalidArgument)?;
+            let _account = self.account_changes.read().await;
+            self.require_account()?;
+            self.require_epoch(expected_epoch)?;
+            let spotify::Source::Playlist(source_id) = spotify::Source::parse(&spotify_id).map_err(|_| YtmError::InvalidArgument)?
+                else { return Err(YtmError::InvalidArgument) };
+            let cookie = self.spotify_cookie()?;
+            let spotify = spotify::Client::connect(Some(&cookie), &self._dirs.data, self.proxy.as_ref()).await.map_err(spotify_error)?;
+            let source = spotify.playlist(&source_id, |_, _| {}).await.map_err(spotify_error)?;
+            let seen: HashSet<_> = imported_keys.into_iter().collect();
+            let mut scheduled = HashSet::new();
+            let new_tracks: Vec<_> = source.tracks.into_iter().filter_map(|track| {
+                let key = track.sync_key();
+                (!seen.contains(&key) && scheduled.insert(key.clone())).then_some((key, track))
+            }).collect();
+            let mut matched = Vec::new();
+            let mut unmatched = 0;
+            let searches = stream::iter(new_tracks).map(|(key, track)| {
+                let api = &self.api;
+                async move { (key, ytm_core::transfer::search_song(api, &track).await) }
+            }).buffered(6);
+            futures_util::pin_mut!(searches);
+            while let Some((key, found)) = searches.next().await {
+                if let Some((track, true)) = self.finish(found)? {
+                    matched.push((key, track.id));
+                } else {
+                    unmatched += 1;
+                }
+            }
+            if matched.is_empty() {
+                return Ok(SpotifySyncResult { added: 0, imported_keys: vec![], unmatched });
+            }
+            let dest = self.finish(ytm_core::ytm::playlist(&self.api, &playlist_id, true, None).await)?;
+            if !dest.owned { return Err(YtmError::PermissionDenied); }
+            let mut present: HashSet<_> = dest.tracks.into_iter().map(|track| track.id).collect();
+            let add: Vec<_> = matched.iter().filter_map(|(_, id)| present.insert(id.clone()).then_some(id.clone())).collect();
+            for batch in add.chunks(200) {
+                self.require_epoch(expected_epoch)?;
+                self.finish(ytm_core::ytm::add_videos(&self.api, &playlist_id, batch, ytm_core::ytm::Duplicates::Skip).await)?;
+            }
+            Ok(SpotifySyncResult {
+                added: add.len() as u64,
+                imported_keys: matched.into_iter().map(|(key, _)| key).collect(),
+                unmatched,
             })
         }).await
     }

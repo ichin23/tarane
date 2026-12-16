@@ -173,9 +173,11 @@ async fn main() -> R {
         check(w["you"].is_string() && w["you"] == w["host"], "creator is host")?;
         check(w["control"] == false, "control starts off")?;
         check(w["queue"] == true, "guests may add songs by default")?;
+        check(w["queue_limit"] == 5, "five songs per guest by default")?;
         check(w["members"] == json!([{ "id": w["you"], "name": "Alice" }]), &format!("members/name cleaned: {w}"))?;
         check(w["state"].is_null() && w["tick"].is_null(), "no state yet")?;
         check(w["now"].is_number(), "now")?;
+        check(w["features"] == json!(["react", "vote", "chat", "voice", "call"]) && w["votes"] == json!({}), "features and votes")?;
         Ok::<_, Box<dyn std::error::Error>>(w)
     }.await);
     let a_id = wa["you"].clone();
@@ -293,11 +295,64 @@ async fn main() -> R {
         expect_none(&mut a, "req").await?;
         send(&mut b, json!({ "t": "req", "cmd": { "k": "skip" } })).await?;
         expect(&mut a, "req").await?;
-        send(&mut a, json!({ "t": "control", "on": true, "queue": true })).await?;
+        send(&mut a, json!({ "t": "control", "on": true, "queue": true, "queue_limit": 3 })).await?;
         for ws in [&mut a, &mut b, &mut c] {
             let m = expect(ws, "control").await?;
-            check(m["queue"] == true, &m.to_string())?;
+            check(m["queue"] == true && m["queue_limit"] == 3, &m.to_string())?;
         }
+        R::Ok(())
+    }.await);
+
+    step!("reactions and votes", async {
+        send(&mut b, json!({ "t": "react", "e": "🔥" })).await?;
+        for ws in [&mut a, &mut c] {
+            let m = expect(ws, "react").await?;
+            check(m["e"] == "🔥" && m["name"] == "Guest", &m.to_string())?;
+        }
+        expect_none(&mut b, "react").await?;
+        send(&mut b, json!({ "t": "react", "e": "<script>" })).await?;
+        expect_error(&mut b, "bad").await?;
+        send(&mut b, json!({ "t": "vote", "vid": "bbbbbbbbbbb", "v": -1 })).await?;
+        send(&mut c, json!({ "t": "vote", "vid": "bbbbbbbbbbb", "v": -1 })).await?;
+        expect(&mut a, "votes").await?;
+        let m = expect(&mut a, "votes").await?;
+        check(m["vid"] == "bbbbbbbbbbb" && m["up"] == 0 && m["down"] == 2, &m.to_string())?;
+        send(&mut c, json!({ "t": "vote", "vid": "bbbbbbbbbbb", "v": 1 })).await?;
+        let m = expect(&mut a, "votes").await?;
+        check(m["up"] == 1 && m["down"] == 1, &m.to_string())?;
+        send(&mut b, json!({ "t": "vote", "vid": "../x", "v": 1 })).await?;
+        expect_error(&mut b, "bad").await?;
+        R::Ok(())
+    }.await);
+
+    step!("chat and voice notes", async {
+        send(&mut c, json!({ "t": "chat", "text": "  hi\u{7}  all\nthere  " })).await?;
+        for ws in [&mut a, &mut b] {
+            let m = expect(ws, "chat").await?;
+            check(m["text"] == "hi  all\nthere" && m["name"] == "Carol", &m.to_string())?;
+        }
+        expect_none(&mut c, "chat").await?;
+        send(&mut c, json!({ "t": "chat", "text": "   " })).await?;
+        expect_error(&mut c, "bad").await?;
+        send(&mut b, json!({ "t": "voice", "data": "AAEC/w==", "ms": 1200 })).await?;
+        let m = expect(&mut a, "voice").await?;
+        check(m["data"] == "AAEC/w==" && m["ms"] == 1200, &m.to_string())?;
+        send(&mut b, json!({ "t": "voice", "data": "AAEC/w==", "ms": 31000 })).await?;
+        expect_error(&mut b, "bad").await?;
+        send(&mut b, json!({ "t": "voice", "data": "<not base64>", "ms": 100 })).await?;
+        expect_error(&mut b, "bad").await?;
+        R::Ok(())
+    }.await);
+
+    step!("phone calls", async {
+        send(&mut c, json!({ "t": "call", "on": true })).await?;
+        for ws in [&mut a, &mut b] {
+            let m = expect(ws, "call").await?;
+            check(m["on"] == true && m["name"] == "Carol" && m["from"].is_string(), &m.to_string())?;
+        }
+        expect_none(&mut c, "call").await?;
+        send(&mut c, json!({ "t": "call" })).await?;
+        expect_error(&mut c, "bad").await?;
         R::Ok(())
     }.await);
 

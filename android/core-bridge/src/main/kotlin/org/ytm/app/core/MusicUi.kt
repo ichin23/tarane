@@ -1,6 +1,7 @@
 package org.ytm.app.core
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,8 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explicit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +62,22 @@ suspend fun <T> load(block: suspend () -> T): LoadState<T> = try {
     throw cancelled
 } catch (error: Exception) {
     LoadState.Failed(error.readableMessage())
+}
+
+/** What to tell the listener about an AI provider's answer, in every screen that shows one. */
+fun uniffi.ytm_ffi.AiStatus.aiMessage(): String = when (this) {
+    uniffi.ytm_ffi.AiStatus.Ready -> "Ready"
+    uniffi.ytm_ffi.AiStatus.NoKey -> "Add an API key in AI settings."
+    uniffi.ytm_ffi.AiStatus.InvalidKey -> "Check the API key and its permissions."
+    uniffi.ytm_ffi.AiStatus.Storage -> "Couldn't save the API key."
+    uniffi.ytm_ffi.AiStatus.Offline -> "Couldn't reach the AI provider."
+    uniffi.ytm_ffi.AiStatus.Busy -> "The AI provider is busy. Try again shortly."
+    is uniffi.ytm_ffi.AiStatus.Limited -> retryAfterSeconds?.let { "Rate limit reached. Try again in $it seconds." }
+        ?: "Rate limit reached. Try again later."
+    uniffi.ytm_ffi.AiStatus.Refused -> "The AI provider declined this request."
+    uniffi.ytm_ffi.AiStatus.NoModel -> "No supported model was found in this provider’s catalog."
+    is uniffi.ytm_ffi.AiStatus.Http -> "The AI provider returned HTTP $status."
+    uniffi.ytm_ffi.AiStatus.InvalidResponse -> "The AI provider couldn't return a usable answer."
 }
 
 fun Throwable.readableMessage(): String = when (this) {
@@ -175,18 +194,30 @@ private fun ExplicitBadge() {
 
 interface SongActions {
     fun play(songs: List<Track>, index: Int, playlist: String? = null)
+    /**
+     * A tap on a song in a list: plays [songs] from it, or, with "Tap the playing song to pause"
+     * on and that song the one playing, pauses or resumes it. Play buttons call [play].
+     */
+    fun tap(songs: List<Track>, index: Int, playlist: String? = null) = play(songs, index, playlist)
+    fun playPlaylist(songs: List<Track>, index: Int, key: String, continuation: String?, toggle: Boolean = false, ordered: Boolean = false) {
+        if (toggle) tap(songs, index, continuation) else play(songs, index, continuation)
+    }
     /** Play [songs] from a random one with shuffle on. */
     fun playShuffled(songs: List<Track>, playlist: String? = null) {
         if (songs.isNotEmpty()) play(songs, songs.indices.random(), playlist)
     }
     fun enqueue(track: Track, next: Boolean)
     fun radio(track: Track)
+    fun tapRadio(track: Track) = radio(track)
     fun download(tracks: List<Track>, playlist: String? = null)
     /** Takes a downloaded song off the phone. */
     fun removeDownload(track: Track) {}
+    fun likeSong(track: Track) {}
     fun addToPlaylist(track: Track)
     fun removeFromPlaylist(track: Track, playlistId: String, setId: String)
     fun shareStory(track: Track) {}
+    /** Takes a song or an artist out of rotation for a while (see [Snooze]). */
+    fun snooze(snooze: Snooze) {}
 }
 
 val LocalDownloadedSongs = staticCompositionLocalOf<Set<String>> { emptySet() }
@@ -208,12 +239,15 @@ private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = 
     val openTarget = LocalOpenTarget.current
     val requestNotifications = LocalDownloadNotificationPermission.current
     var open by remember { mutableStateOf(false) }
+    var snoozing by remember { mutableStateOf(false) }
+    if (snoozing) SnoozeDialog(track) { snoozing = false }
     Box {
         IconButton(onClick = { open = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "More options for ${track.title}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            HomePinItem(track.homeCard()) { open = false }
             DropdownMenuItem(text = { Text("Play next") }, onClick = { open = false; actions.enqueue(track, true) })
             DropdownMenuItem(text = { Text("Add to queue") }, onClick = { open = false; actions.enqueue(track, false) })
             DropdownMenuItem(text = { Text("Start radio") }, onClick = { open = false; actions.radio(track) })
@@ -232,7 +266,11 @@ private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = 
             track.album?.id?.let { album ->
                 DropdownMenuItem(text = { Text("Go to album") }, onClick = { open = false; openTarget(Target.Album(album)) })
             }
+            LocalAboutSong.current?.let { about ->
+                DropdownMenuItem(text = { Text(uniffi.ytm_ffi.aiAboutText("menu")) }, onClick = { open = false; about(track) })
+            }
             DropdownMenuItem(text = { Text("Share") }, onClick = { open = false; actions.shareStory(track) })
+            DropdownMenuItem(text = { Text("Snooze…") }, onClick = { open = false; snoozing = true })
             if (playlistId != null && setId != null) {
                 DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = {
                     open = false
@@ -243,11 +281,101 @@ private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = 
     }
 }
 
+/**
+ * Snooze: this song, or one of its artists, for a day to three months. Radio, autoplay and
+ * the rest of a playlist leave it out meanwhile; picking it yourself still plays it.
+ */
+@Composable
+fun SnoozeDialog(track: Track, close: () -> Unit) {
+    val actions = LocalSongActions.current
+    val glass = LocalGlass.current
+    // What to snooze: the song, or one of its artists (by name on the dialog).
+    val choices = listOf(Triple(Snooze.Kind.SONG, track.id, "This song · ${track.title}")) +
+        track.artists.filter { it.name.isNotBlank() }.map { Triple(Snooze.Kind.ARTIST, Snooze.artistKey(it.id, it.name), it.name) }
+    var what by remember { mutableStateOf(0) }
+    var length by remember { mutableStateOf(1) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Snooze") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Radio, autoplay and playlists skip it meanwhile. You can still play it yourself.",
+                    style = MaterialTheme.typography.bodyMedium, color = glass.inkDim)
+                choices.forEachIndexed { i, (_, _, label) ->
+                    Row(Modifier.fillMaxWidth().clickable { what = i }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.RadioButton(selected = what == i, onClick = { what = i })
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    Snooze.CHOICES.forEachIndexed { i, (label, _) -> GlassChip(label, length == i) { length = i } }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                val (kind, id, label) = choices[what]
+                val days = Snooze.CHOICES[length].second
+                actions.snooze(Snooze(kind, id, if (kind == Snooze.Kind.SONG) track.title else label,
+                    System.currentTimeMillis() + days * 86_400_000L))
+                close()
+            }) { Text("Snooze") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = close) { Text("Cancel") } },
+    )
+}
+
 /** Opens an album, playlist or artist page, or plays a song; provided by the app's navigation. */
 val LocalOpenTarget = staticCompositionLocalOf<(Target) -> Unit> { {} }
 
+/** Opens the AI song information view, or null when the feature is off; provided by the app. */
+val LocalAboutSong = staticCompositionLocalOf<((Track) -> Unit)?> { null }
+
 /** Whether the playing song is actually playing (not paused), for the row's equalizer. */
 val LocalNowPlayingActive = staticCompositionLocalOf { false }
+
+/** The "Tap the playing song to pause" setting (see [SongActions.tap]). */
+val LocalTapToToggle = staticCompositionLocalOf { false }
+
+/**
+ * Whether a list's Play button pauses or resumes instead of starting over: with "Tap the
+ * playing song to pause" on, when the list is [single] song and it's the one playing.
+ */
+@Composable
+fun playTogglesSong(songs: List<Track>, index: Int, single: Boolean = songs.visibleSongIndices(LocalHideExplicit.current).size == 1): Boolean =
+    single && LocalTapToToggle.current && songs.getOrNull(index)?.id.let { it != null && it == LocalNowPlayingId.current }
+
+/**
+ * A list's Play button: plays [songs] from [index]. For a one-song playlist or album whose song
+ * is playing, with "Tap the playing song to pause" on, it's Pause while it plays and resumes after.
+ */
+@Composable
+fun PlayButton(
+    songs: List<Track>,
+    index: Int,
+    playlist: String? = null,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    single: Boolean = songs.visibleSongIndices(LocalHideExplicit.current).size == 1,
+    compact: Boolean = false,
+    playlistKey: String? = null,
+) {
+    val actions = LocalSongActions.current
+    val toggles = playTogglesSong(songs, index, single)
+    val pausing = toggles && LocalNowPlayingActive.current
+    val label = if (pausing) "Pause" else "Play"
+    val icon = if (pausing) Icons.Filled.Pause else Icons.Filled.PlayArrow
+    val press = {
+        if (playlistKey != null) actions.playPlaylist(songs, index, playlistKey, playlist, toggle = toggles)
+        else if (toggles) actions.tap(songs, index, playlist) else actions.play(songs, index, playlist)
+    }
+    if (compact) {
+        GlassIconButton(icon, label, modifier, size = 48.dp, enabled = enabled,
+            tint = LocalGlass.current.glow.takeIf { enabled }, onClick = press)
+    } else {
+        GlowButton(label, icon, modifier, enabled, onClick = press)
+    }
+}
 
 /** A cover, or the equalizer over it when this is the song playing. */
 @Composable
@@ -266,7 +394,7 @@ private fun RowArt(track: Track, size: androidx.compose.ui.unit.Dp, number: Int?
 }
 
 /**
- * A song in a list. Tapping plays the list from it. [number] shows the track number in
+ * A song in a list. Tapping plays the list from it (see [SongActions.tap]). [number] shows the track number in
  * place of the cover (albums); the song playing gets the equalizer and the accent.
  */
 @Composable
@@ -278,6 +406,12 @@ fun TrackRow(
     setId: String? = null,
     number: Int? = null,
     modifier: Modifier = Modifier,
+    selected: Boolean? = null,
+    toggleSelection: (() -> Unit)? = null,
+    swipeToLike: Boolean = false,
+    swipeToRemove: (() -> Unit)? = null,
+    playlistKey: String? = null,
+    radioOnTap: Boolean = false,
 ) {
     val track = songs[index]
     val actions = LocalSongActions.current
@@ -285,31 +419,47 @@ fun TrackRow(
     // Offline, a song that isn't on the phone is greyed out, like a streaming app's.
     val unavailable = LocalPlayableOffline.current?.let { track.id !in it } == true
     val context = androidx.compose.ui.platform.LocalContext.current
-    Row(
-        modifier.fillMaxWidth()
-            .alpha(if (unavailable) 0.38f else 1f)
-            .clickable {
-                if (unavailable) android.widget.Toast.makeText(context, "Not on this phone. It plays once you're back online.",
-                    android.widget.Toast.LENGTH_SHORT).show()
-                else actions.play(songs, index, playlist)
-            }
-            .padding(start = Dimens.gutter, end = 4.dp, top = Dimens.gapSmall, bottom = Dimens.gapSmall),
-        horizontalArrangement = Arrangement.spacedBy(Dimens.gap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RowArt(track, if (number != null) 28.dp else Dimens.rowArt, number)
-        Column(Modifier.weight(1f)) {
-            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
-                color = if (playing) MaterialTheme.colorScheme.primary else LocalGlass.current.ink)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                DownloadedBadge(track.id)
-                if (track.explicit) ExplicitBadge()
-                val artists = track.artists.joinToString { it.name }
-                Text(artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium, color = LocalGlass.current.inkDim)
-            }
+    val holdMillis = LocalHoldToLikeMillis.current.takeIf { selected == null }
+    fun tap() {
+        when {
+            selected != null -> toggleSelection?.invoke()
+            unavailable -> android.widget.Toast.makeText(context, "Not on this phone. It plays once you're back online.",
+                android.widget.Toast.LENGTH_SHORT).show()
+            playlistKey != null -> actions.playPlaylist(songs, index, playlistKey, playlist, toggle = true)
+            radioOnTap -> actions.tapRadio(track)
+            else -> actions.tap(songs, index, playlist)
         }
-        SongMenu(track, editablePlaylist, setId)
+    }
+    SongSwipeRow(
+        like = if (selected == null && swipeToLike) ({ actions.likeSong(track) }) else null,
+        remove = swipeToRemove.takeIf { selected == null },
+    ) {
+        Row(
+            modifier.fillMaxWidth()
+                .alpha(if (unavailable) 0.38f else 1f)
+                .then(if (holdMillis == null) {
+                    Modifier.combinedClickable(onLongClick = toggleSelection,
+                        onLongClickLabel = toggleSelection?.let { "Select song" }, onClick = ::tap)
+                } else Modifier.songHold(track.id, holdMillis, ::tap, toggleSelection) { actions.likeSong(track) })
+                .padding(start = Dimens.gutter, end = 4.dp, top = Dimens.gapSmall, bottom = Dimens.gapSmall),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RowArt(track, if (number != null) 28.dp else Dimens.rowArt, number)
+            Column(Modifier.weight(1f)) {
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
+                    color = if (playing) MaterialTheme.colorScheme.primary else LocalGlass.current.ink)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DownloadedBadge(track.id)
+                    if (track.explicit) ExplicitBadge()
+                    val artists = track.artists.joinToString { it.name }
+                    Text(artists, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium, color = LocalGlass.current.inkDim)
+                }
+            }
+            if (selected != null) androidx.compose.material3.Checkbox(selected, onCheckedChange = null)
+            else SongMenu(track, editablePlaylist, setId)
+        }
     }
 }
 
@@ -318,13 +468,13 @@ fun TrackRow(
  * Music's quick picks: more songs on one screen than a list, without a long scroll.
  */
 @Composable
-fun QuickPicksGrid(title: String, songs: List<Track>, rows: Int = 4) {
+fun QuickPicksGrid(title: String, songs: List<Track>, rows: Int = 4, header: @Composable () -> Unit = { SectionHeader(title) }) {
     val hideExplicit = LocalHideExplicit.current
     val visible = remember(songs, hideExplicit) { songs.visibleSongIndices(hideExplicit) }
     if (visible.isEmpty()) return
     val columns = visible.chunked(rows)
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    SectionHeader(title)
+    header()
     LazyRow(
         state = state,
         flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state, androidx.compose.foundation.gestures.snapping.SnapPosition.Start),
@@ -344,6 +494,8 @@ fun CardShelf(
     allCards: List<Card>,
     onTarget: (Target) -> Unit,
     onManage: ((Card) -> Unit)? = null,
+    radioOnTap: Boolean = false,
+    header: @Composable () -> Unit = { SectionHeader(title) },
 ) {
     val hideExplicit = LocalHideExplicit.current
     val cards = remember(allCards, hideExplicit) {
@@ -356,7 +508,7 @@ fun CardShelf(
     val songIndices = remember(cards) { var index = 0; cards.map { if (it.target is Target.Song) index++ else -1 } }
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
     Column {
-        SectionHeader(title)
+        header()
         LazyRow(
             state = state,
             // Settle with a card on the leading edge rather than one cut in half.
@@ -371,7 +523,13 @@ fun CardShelf(
                 val playing = song != null && song.id == LocalNowPlayingId.current
                 Column(
                     Modifier.width(Dimens.cardArt)
-                        .pressable { if (songIndices[index] >= 0) actions.play(songs, songIndices[index]) else onTarget(card.target) },
+                        .pressable {
+                            when {
+                                song == null -> onTarget(card.target)
+                                radioOnTap -> actions.tapRadio(song)
+                                else -> actions.tap(songs, songIndices[index])
+                            }
+                        },
                     horizontalAlignment = if (card.round) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
                     Box {
@@ -402,6 +560,15 @@ fun CardShelf(
                         if (song != null) SongMenu(song)
                         else if (manage != null) IconButton(onClick = { manage(card) }) {
                             Icon(Icons.Filled.Edit, contentDescription = "Manage ${card.title}", tint = glass.inkDim)
+                        }
+                        if (card.target is Target.Playlist && LocalHomeLayout.current != null && manage == null) {
+                            var open by remember(card.target) { mutableStateOf(false) }
+                            Box {
+                                GlassIconButton(Icons.Filled.MoreVert, "More options for ${card.title}", size = 36.dp) { open = true }
+                                DropdownMenu(open, onDismissRequest = { open = false }) {
+                                    HomePinItem(card) { open = false }
+                                }
+                            }
                         }
                     }
                 }

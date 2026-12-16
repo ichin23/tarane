@@ -15,6 +15,7 @@ import org.ytm.app.core.LocalDownloadedSongs
 import org.ytm.app.core.LocalPlayableOffline
 import org.ytm.app.core.LocalDownloadNotificationPermission
 import android.os.Bundle
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
@@ -59,6 +61,8 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.ytm.app.core.LocalChromePadding
 import org.ytm.app.core.LocalOpenTarget
+import org.ytm.app.core.LocalAboutSong
+import uniffi.ytm_ffi.Track
 import org.ytm.app.core.LocalHazeState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
@@ -67,6 +71,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.SnackbarHost
@@ -79,9 +84,13 @@ import org.ytm.app.core.LocalNowPlayingId
 import org.ytm.app.core.LocalNowPlayingActive
 import org.ytm.app.core.LocalSongActions
 import org.ytm.app.core.LocalHideExplicit
+import org.ytm.app.core.LocalHoldToLikeMillis
+import org.ytm.app.core.LocalTapToToggle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,7 +110,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import org.ytm.app.account.AccountButton
+import org.ytm.app.account.SignInOffer
 import org.ytm.app.collection.CollectionKind
 import org.ytm.app.collection.CollectionScreen
 import org.ytm.app.collection.LibraryScreen
@@ -117,8 +133,10 @@ import uniffi.ytm_ffi.Target
 
 class MainActivity : ComponentActivity() {
     private var invitation by mutableStateOf<String?>(null)
+    private var screenTimeoutMinutes: Int? = null
+    private var screenTimeoutJob: Job? = null
 
-    /** A launcher shortcut's destination (search, library, recognize), until the app has gone there. */
+    /** A launcher shortcut's destination (search, library), until the app has gone there. */
     private var shortcut by mutableStateOf<String?>(null)
 
     /** Songs another app asked for with a tarane://play or tarane://queue link, until they are being played. */
@@ -140,13 +158,55 @@ class MainActivity : ComponentActivity() {
         readInvitation(intent)
     }
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if ((screenTimeoutMinutes ?: 0) > 0) updateScreenTimeout()
+    }
+
+    private fun updateScreenTimeout() {
+        screenTimeoutJob?.cancel()
+        screenTimeoutJob = null
+        val minutes = screenTimeoutMinutes
+        if (minutes == null) {
+            window.clearFlags(FLAG_KEEP_SCREEN_ON)
+            return
+        }
+        window.addFlags(FLAG_KEEP_SCREEN_ON)
+        if (minutes > 0) {
+            screenTimeoutJob = lifecycleScope.launch {
+                delay(minutes * 60_000L)
+                window.clearFlags(FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) readInvitation(intent)
         val music = (application as YtmApplication).music
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    music.settings.values.filterNotNull()
+                        .map { preferences -> preferences.screenTimeoutMinutes.takeIf { preferences.keepScreenOn } }
+                        .distinctUntilChanged()
+                        .collect { minutes ->
+                            screenTimeoutMinutes = minutes
+                            updateScreenTimeout()
+                        }
+                } finally {
+                    screenTimeoutMinutes = null
+                    updateScreenTimeout()
+                }
+            }
+        }
         setContent {
             val model: PlayerModel = viewModel()
             val state by model.state.collectAsStateWithLifecycle()
+            val dismissed by model.dismissed.collectAsStateWithLifecycle()
+            // Once the mini player is swiped away the app looks as it does with nothing playing:
+            // no highlighted song in the lists, no colours from its cover.
+            val current = state.current?.takeUnless { dismissed }
             val preferences by music.settings.values.collectAsStateWithLifecycle()
             val mode = preferences?.theme ?: ThemeMode.DARK
             val dark = mode == ThemeMode.DARK || (mode == ThemeMode.SYSTEM && isSystemInDarkTheme())
@@ -155,11 +215,11 @@ class MainActivity : ComponentActivity() {
                 val bars = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
-            val cover = rememberArtColors(state.current?.mediaMetadata?.artworkUri)
+            val cover = rememberArtColors(current?.mediaMetadata?.artworkUri)
             YtmTheme(cover.takeIf { preferences?.coverColors != false }, mode, preferences?.reduceMotion == true) {
                 CompositionLocalProvider(
-                    LocalNowPlayingId provides state.current?.mediaId?.substringBefore('/'),
-                    LocalNowPlayingActive provides state.playing,
+                    LocalNowPlayingId provides current?.mediaId?.substringBefore('/'),
+                    LocalNowPlayingActive provides (state.playing && !dismissed),
                 ) {
                     val model: PlayerModel = viewModel()
                     LaunchedEffect(songRequest) {
@@ -177,6 +237,7 @@ private enum class Tab(val route: String, val title: String) {
     SEARCH("search", "Search"),
     LIBRARY("library", "Library"),
     DOWNLOADS("downloads", "Downloads"),
+    AI("ai-mix", "AI BETA"),
 }
 
 @Composable
@@ -198,8 +259,8 @@ private fun App(
     val appContext = LocalContext.current
     // Opening Tarane, or coming back to it, looks for an update when the last answer is a few hours old.
     LifecycleEventEffect(Lifecycle.Event.ON_START) { org.ytm.app.update.Updater.checkIfDue(appContext) }
-    org.ytm.app.update.UpdateDialog()
     val nav = rememberNavController()
+    var aboutSong by remember { mutableStateOf<Track?>(null) }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     // The tab whose stack the page on screen belongs to: the last tab root under it, so a
@@ -219,7 +280,6 @@ private fun App(
         when (shortcut) {
             "search" -> nav.navigate(Tab.SEARCH.route) { launchSingleTop = true }
             "library" -> nav.navigate(Tab.LIBRARY.route) { launchSingleTop = true }
-            "recognize" -> nav.navigate("recognize") { launchSingleTop = true }
             else -> return@LaunchedEffect
         }
         shortcutTaken()
@@ -236,10 +296,27 @@ private fun App(
 
     fun target(target: Target) {
         when (target) {
-            is Target.Song -> model.play(listOf(target.track), 0)
+            is Target.Song -> model.tap(listOf(target.track), 0)
             is Target.Album -> detail(CollectionKind.ALBUM, target.id)
             is Target.Playlist -> detail(CollectionKind.PLAYLIST, target.id)
             is Target.Artist -> detail(CollectionKind.ARTIST, target.id)
+        }
+    }
+
+    // Only the destinations the app really has, checked again here.
+    fun openHelpDestination(id: String) {
+        when (id) {
+            "home" -> nav.navigate(Tab.HOME.route)
+            "search" -> nav.navigate(Tab.SEARCH.route)
+            "library", "saved-sessions" -> nav.navigate(Tab.LIBRARY.route)
+            "downloads" -> nav.navigate(Tab.DOWNLOADS.route)
+            "settings", "account" -> nav.navigate("settings")
+            "replay" -> nav.navigate("replay")
+            "history" -> nav.navigate("history")
+            "jam" -> model.showJam()
+            "smart-offline" -> nav.navigate("smart-offline")
+            "on-phone" -> nav.navigate("on-phone")
+            "offline-playlist" -> nav.navigate("offline-playlist")
         }
     }
 
@@ -248,6 +325,10 @@ private fun App(
     LaunchedEffect(accountRevision) { model.closePlaylistEdit() }
     edit?.let { SongPlaylistDialog(music, it, model::closePlaylistEdit) }
     val preferences by music.settings.values.collectAsStateWithLifecycle()
+    val aiRoute = route in setOf(Tab.AI.route, "ai-search", "sing-search", "about-song", "ask")
+    LaunchedEffect(route, preferences?.aiEnabled) {
+        if (aiRoute && preferences?.aiEnabled == false) nav.popBackStack()
+    }
     val downloads by music.downloads.rows.collectAsStateWithLifecycle(initialValue = emptyList())
     val downloaded = remember(downloads) {
         downloads.filter { it.status == DownloadStatus.DONE }.mapTo(mutableSetOf()) { it.videoId }
@@ -261,8 +342,15 @@ private fun App(
     }
     CompositionLocalProvider(
         LocalSongActions provides model,
+        org.ytm.app.core.LocalHomeLayout provides music.homeLayout,
         LocalOpenTarget provides ::target,
+        LocalAboutSong provides if (preferences?.aiAbout == true) ({ track: Track ->
+            aboutSong = track
+            nav.navigate("about-song")
+        }) else null,
         LocalHideExplicit provides (preferences?.hideExplicit == true),
+        LocalHoldToLikeMillis provides preferences?.takeIf { it.holdToLike }?.let { it.holdToLikeSeconds * 1000L },
+        LocalTapToToggle provides (preferences?.tapToToggle == true),
         LocalDownloadedSongs provides downloaded,
         LocalPlayableOffline provides playableOffline,
         LocalDownloadNotificationPermission provides requestNotifications,
@@ -280,14 +368,17 @@ private fun App(
         sheet.flingVelocity = with(density) { PlayerMotion.FLING_VELOCITY.dp.toPx() }
         val sheetShown by remember { derivedStateOf { sheet.open || sheet.progress > 0f } }
         val playerState by model.state.collectAsStateWithLifecycle()
+        val playerDismissed by model.dismissed.collectAsStateWithLifecycle()
         val immersive = sheet.open
-        val tabs = remember {
-            listOf(
-                TabItem(Tab.HOME.route, Tab.HOME.title, Icons.Outlined.Home, Icons.Filled.Home),
-                TabItem(Tab.SEARCH.route, Tab.SEARCH.title, Icons.Outlined.Search, Icons.Filled.Search),
-                TabItem(Tab.LIBRARY.route, Tab.LIBRARY.title, Icons.Outlined.LibraryMusic, Icons.Filled.LibraryMusic),
-                TabItem(Tab.DOWNLOADS.route, Tab.DOWNLOADS.title, Icons.Outlined.DownloadForOffline, Icons.Filled.DownloadForOffline),
-            )
+        val aiEnabled = preferences?.aiEnabled == true
+        val tabs = remember(aiEnabled) {
+            buildList {
+                add(TabItem(Tab.HOME.route, Tab.HOME.title, Icons.Outlined.Home, Icons.Filled.Home))
+                add(TabItem(Tab.SEARCH.route, Tab.SEARCH.title, Icons.Outlined.Search, Icons.Filled.Search))
+                add(TabItem(Tab.LIBRARY.route, Tab.LIBRARY.title, Icons.Outlined.LibraryMusic, Icons.Filled.LibraryMusic))
+                add(TabItem(Tab.DOWNLOADS.route, Tab.DOWNLOADS.title, Icons.Outlined.DownloadForOffline, Icons.Filled.DownloadForOffline))
+                if (aiEnabled) add(TabItem(Tab.AI.route, Tab.AI.title, Icons.Filled.AutoAwesome, Icons.Filled.AutoAwesome))
+            }
         }
         Box(
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -311,6 +402,9 @@ private fun App(
                                 openOnPhone = { nav.navigate("on-phone") }, openOffline = { nav.navigate("offline-playlist") })
                         }
                         composable("offline-playlist") { OfflinePlaylistScreen(music, downloads, model) { nav.popBackStack() } }
+                        composable("session/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+                            SavedSessionScreen(music, model, requireNotNull(entry.arguments?.getString("id"))) { nav.popBackStack() }
+                        }
                         composable("on-phone") { OnPhoneScreen(music, model) { nav.popBackStack() } }
                         composable("smart-offline") { SmartOfflineScreen(music, model) { nav.popBackStack() } }
                         composable("replay") { ReplayScreen(music, model) { nav.popBackStack() } }
@@ -319,21 +413,56 @@ private fun App(
                         }
                         composable("jam-stats") { JamStatsScreen(music, model) { nav.popBackStack() } }
                         composable(Tab.HOME.route) {
-                            HomeScreen(music, ::target, openOfflineMix = { nav.navigate("on-phone") }) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    HistoryButton { nav.navigate("history") }
-                                    AccountButton(music) { nav.navigate("settings") }
-                                }
-                            }
+                            HomeScreen(music, ::target, openOfflineMix = { nav.navigate("on-phone") },
+                                openHistory = { nav.navigate("history") },
+                                headerAction = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        HistoryButton { nav.navigate("history") }
+                                        org.ytm.app.core.GlassIconButton(Icons.Outlined.Settings, "Settings", size = 40.dp) { nav.navigate("settings") }
+                                    }
+                                },
+                                topCard = { SignInOffer(music) })
                         }
                         composable(Tab.SEARCH.route) {
-                            SearchScreen(music, ::target, { nav.navigate("recognize") }) { destination ->
+                            SearchScreen(music, ::target, aiSearchAction = {
+                                if (preferences?.aiSearch == true) AiSearchEntry(compact = true) { nav.navigate("ai-search") }
+                            }, singAction = {
+                                if (preferences?.aiSing == true) SingSearchEntry(compact = true) { nav.navigate("sing-search") }
+                            }) { destination ->
                                 nav.navigate(when (destination) {
                                     BrowseDestination.Charts -> "browse/charts"
                                     BrowseDestination.NewReleases -> "browse/new"
                                     is BrowseDestination.Category -> "browse/mood/${Uri.encode(destination.params)}/${Uri.encode(destination.title)}"
                                     is BrowseDestination.Curated -> "browse/curated/${destination.id}"
                                 })
+                            }
+                        }
+                        composable(Tab.AI.route) {
+                            if (aiEnabled) {
+                                AiChatScreen(music, model, settings = { nav.navigate("settings") },
+                                    openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") })
+                            }
+                        }
+                        composable("ai-search") {
+                            if (preferences?.aiSearch == true) {
+                                AiChatScreen(music, model, settings = { nav.navigate("settings") },
+                                    openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") },
+                                    initialMode = AiChatMode.SEARCH, close = { nav.popBackStack() })
+                            }
+                        }
+                        composable("sing-search") {
+                            if (preferences?.aiSing == true) SingSearchScreen(music, model, close = { nav.popBackStack() })
+                        }
+                        composable("about-song") {
+                            if (preferences?.aiAbout == true) {
+                                aboutSong?.let { AboutSongScreen(music, it, close = { nav.popBackStack() }) }
+                            }
+                        }
+                        composable("ask") {
+                            if (preferences?.aiHelp == true) {
+                                AiChatScreen(music, model, settings = { nav.navigate("settings") },
+                                    openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") },
+                                    initialMode = AiChatMode.HELP, close = { nav.popBackStack() })
                             }
                         }
                         composable("tracks/{list}", arguments = listOf(navArgument("list") { type = NavType.StringType })) { entry ->
@@ -356,16 +485,16 @@ private fun App(
                         composable(Tab.LIBRARY.route) {
                             LibraryScreen(music, ::target, { nav.navigate("replay") }, { nav.navigate("spotify-transfer") },
                                 openHistory = { nav.navigate("history") }, openJamStats = { nav.navigate("jam-stats") },
-                                openOfflinePlaylist = { nav.navigate("offline-playlist") }) {
+                                openOfflinePlaylist = { nav.navigate("offline-playlist") },
+                                openSession = { nav.navigate("session/$it") }) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     HistoryButton { nav.navigate("history") }
                                     AccountButton(music) { nav.navigate("settings") }
                                 }
                             }
                         }
-                        composable("recognize") { Inset { RecognizeScreen(music, model) { nav.popBackStack() } } }
                         composable("spotify-transfer") { Inset { SpotifyTransferScreen(music) { nav.popBackStack() } } }
-                        composable("settings") { Inset { SettingsScreen(music) { nav.popBackStack() } } }
+                        composable("settings") { Inset { SettingsScreen(music, { nav.popBackStack() }, openHelp = { nav.navigate("ask") }) } }
                         composable(
                             route = "collection/{kind}/{id}",
                             arguments = listOf(
@@ -375,7 +504,9 @@ private fun App(
                         ) { detail ->
                             val kind = CollectionKind.valueOf(requireNotNull(detail.arguments?.getString("kind")))
                             val id = requireNotNull(detail.arguments?.getString("id"))
-                            CollectionScreen(music, kind, id, ::target) { nav.popBackStack() }
+                            CollectionScreen(music, kind, id, ::target,
+                                addSimilar = (model::addSimilarToPlaylist).takeIf { preferences?.aiSteer == true && online },
+                            ) { nav.popBackStack() }
                         }
                     }
                 }
@@ -412,7 +543,7 @@ private fun App(
                             Text("Slow connection · streaming at standard quality", style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
-                        MiniPlayer(model, sheet, cover) { sheet.open() }
+                        MiniPlayer(model, sheet, cover, showJamShortcut = !aiRoute) { sheet.open() }
                         FloatingTabBar(tabs, selected) { tab ->
                             when {
                                 route == tab.route -> {}
@@ -445,10 +576,17 @@ private fun App(
                     PlayerScreen(model, sheet, cover) { sheet.close() }
                 }
                 // The one cover image, above everything it moves between.
-                playerState.current?.let { SharedCover(it, cover, sheet) }
+                // Not while the mini player is swiped away, unless Now Playing is open.
+                playerState.current?.takeIf { !playerDismissed || sheetShown }?.let { SharedCover(it, cover, sheet) }
+                // Jam reactions float over everything, wherever you are in the app.
+                JamReactionsOverlay(Modifier.fillMaxSize())
+                // Others' Jam messages pop up at the top; their voice notes play as they come.
+                JamChatBubbles({ model.showJam() }, Modifier.fillMaxSize())
                 if (immersive) Box(Modifier.fillMaxSize()) {
                     SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
                 }
+                // Floats inside the Haze box so its frosted card blurs the active screen underneath.
+                org.ytm.app.update.UpdateDialog()
             }
         }
     }

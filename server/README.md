@@ -56,16 +56,28 @@ The client side is `src/jam.rs` (connection) and `src/ui/jam.rs` (sync). Here is
   the object.
 - **Server to client** messages:
   - `welcome` holds you, host, control, members, the stored state and tick, and the server time.
+    It also lists `features` beyond v1 (`react`, `vote`, `chat`, `voice`) and the songs' `votes` (`{vid: [up, down]}`).
+    A relay without them refuses those messages as `bad`, so clients check before sending.
+    `queue_limit` is the number of pending songs allowed per guest, 5 by default.
   - `members` goes out on every join, leave and host change.
-  - `control` tells everyone whether guests may control playback.
+  - `control` tells everyone whether guests may control playback or queue songs and includes `queue_limit`.
   - `state` and `tick` are stamped with `ts` and go to everyone except the sender.
   - `req` reaches the host only.
+  - `react {from, name, e}` goes to everyone except the sender.
+  - `chat {from, name, text}` and `voice {from, name, data, ms}` go to everyone except the
+    sender. Neither is stored: someone joining sees what comes after.
+  - `votes {vid, up, down}` goes to everyone when a song's votes change, counting only
+    members still in the room.
   - `pong`, `error`, and `ended` round out the set.
 - **Client to server**:
   - `ping {c}` is for clock sync.
-  - Only the host can send `state`, `tick`, `control {on}` and `end`. Anyone else gets `denied`.
-  - `req {cmd}` is forwarded to the host. `add` and `next` are always allowed.
+  - Only the host can send `state`, `tick`, `control {on, queue?, queue_limit?}` and `end`. Anyone else gets `denied`. The limit can be set from 1 to 10 and is enforced by the host's player.
+  - `req {cmd}` is forwarded to the host. `add` and `next` need guest queue additions on.
     `toggle`, `skip`, `prev`, `seek` and `jump` need guest control on.
+  - `react {e}` sends a reaction, one of 🔥 ❤️ 😂 🙌 😮 💃. Anyone may.
+  - `vote {vid, v}` votes on a song: 1 up, -1 down, 0 takes the vote back. Anyone may.
+  - `chat {text}` sends a message (trimmed, control characters out, up to 500 characters).
+  - `voice {data, ms}` sends a voice note: audio as base64 (up to 200 KB) and its length, up to 30 s.
   - `bye` leaves the room.
 - **Errors** are `not_found`, `taken`, `full` and `bad`. These close the socket with
   4004, 4009, 4029 and 4000. `rate`, `denied`, and `bad` for a single bad frame keep the
