@@ -36,9 +36,75 @@ import kotlin.math.min
 import kotlin.random.Random
 
 internal enum class StoryBackdrop(val label: String) {
+    MINIMAL("Minimal"),
     COVER_MESH("Cover mesh"),
-    DUSK("Dusk"),
     DARK("Dark"),
+}
+
+internal data class MinimalPalette(
+    val bgTop: Int,
+    val bgMid: Int,
+    val bgBottom: Int,
+    val headerTint: Int,
+    val subtitleTint: Int,
+) {
+    companion object {
+        fun fromColor(argb: Int): MinimalPalette {
+            val (h, s, _) = rgbToHsv(argb)
+            if (s < 0.08f) {
+                return MinimalPalette(
+                    bgTop = hsvToArgb(0f, 0f, 0.20f),
+                    bgMid = hsvToArgb(0f, 0f, 0.12f),
+                    bgBottom = hsvToArgb(0f, 0f, 0.05f),
+                    headerTint = hsvToArgb(0f, 0f, 0.60f),
+                    subtitleTint = hsvToArgb(0f, 0f, 0.85f),
+                )
+            }
+            return MinimalPalette(
+                bgTop = hsvToArgb(h, (s * 1.15f).coerceIn(0.25f, 0.82f), 0.20f),
+                bgMid = hsvToArgb(h, (s * 1.05f).coerceIn(0.22f, 0.75f), 0.12f),
+                bgBottom = hsvToArgb(h, (s * 1.15f).coerceIn(0.25f, 0.82f), 0.05f),
+                headerTint = hsvToArgb(h, (s * 0.16f).coerceIn(0f, 0.12f), 0.60f),
+                subtitleTint = hsvToArgb(h, (s * 0.38f).coerceIn(0.16f, 0.30f), 0.91f),
+            )
+        }
+
+        internal fun rgbToHsv(argb: Int): Triple<Float, Float, Float> {
+            val r = ((argb shr 16) and 0xFF) / 255f
+            val g = ((argb shr 8) and 0xFF) / 255f
+            val b = (argb and 0xFF) / 255f
+            val hi = max(r, max(g, b))
+            val lo = min(r, min(g, b))
+            val d = hi - lo
+            val h = when {
+                d <= 1e-5f -> 0f
+                hi == r -> 60f * (((g - b) / d) % 6f)
+                hi == g -> 60f * (((b - r) / d) + 2f)
+                else -> 60f * (((r - g) / d) + 4f)
+            }.let { if (it < 0f) it + 360f else it }
+            val s = if (hi <= 1e-5f) 0f else d / hi
+            return Triple(h, s, hi)
+        }
+
+        internal fun hsvToArgb(h: Float, s: Float, v: Float): Int {
+            val c = v * s
+            val hue = ((h % 360f) + 360f) % 360f
+            val x = c * (1f - kotlin.math.abs((hue / 60f) % 2f - 1f))
+            val m = v - c
+            val (r1, g1, b1) = when {
+                hue < 60f -> Triple(c, x, 0f)
+                hue < 120f -> Triple(x, c, 0f)
+                hue < 180f -> Triple(0f, c, x)
+                hue < 240f -> Triple(0f, x, c)
+                hue < 300f -> Triple(x, 0f, c)
+                else -> Triple(c, 0f, x)
+            }
+            val r = ((r1 + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val g = ((g1 + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val b = ((b1 + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
 }
 
 internal enum class StoryMode(val label: String) {
@@ -124,18 +190,6 @@ internal object StoryCardRenderer {
     const val PREVIEW_HEIGHT = 960
 
     private val MESH_ANCHORS = listOf(0.15f to 0.12f, 0.88f to 0.22f, 0.18f to 0.78f, 0.85f to 0.90f)
-    private val DUSK_COLORS = intArrayOf(
-        0xFF0B0A1A.toInt(),
-        0xFF15112E.toInt(),
-        0xFF2B1745.toInt(),
-        0xFF5A2752.toInt(),
-        0xFFA8435C.toInt(),
-        0xFFE2735A.toInt(),
-        0xFFFFB347.toInt(),
-        0xFF3A1A3A.toInt(),
-        0xFF0B0A1A.toInt(),
-    )
-    private val DUSK_STOPS = floatArrayOf(0.0f, 0.16f, 0.32f, 0.46f, 0.58f, 0.67f, 0.73f, 0.85f, 1.0f)
 
     private const val INK = 0xFFF6EFE9.toInt()
     private const val INK_DIM = 0xFFC9BCB3.toInt()
@@ -193,21 +247,40 @@ internal object StoryCardRenderer {
         val semiBold = loadFont(context, R.font.inter_semibold, Typeface.DEFAULT_BOLD)
         val medium = loadFont(context, R.font.inter_medium, Typeface.DEFAULT)
 
-        val accentInt = cover?.let(ArtAccent::of) ?: ArtAccent.DEFAULT
+        val coverAccent = cover?.let(ArtAccent::of)
+        val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
         val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
+        val minimalPalette = MinimalPalette.fromColor(coverAccent ?: 0xFF666666.toInt())
 
-        drawBackdrop(canvas, width.toFloat(), height.toFloat(), backdrop, vividAccent, meshInts)
+        drawBackdrop(canvas, width.toFloat(), height.toFloat(), backdrop, vividAccent, meshInts, minimalPalette)
+
+        val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
+        if (backdrop == StoryBackdrop.MINIMAL) {
+            if (useLyrics) {
+                drawMinimalLyrics(
+                    context, canvas, request, cover, minimalPalette,
+                    selectedLyrics, extraBold, semiBold, medium,
+                    width, height.toFloat(), s,
+                )
+            } else {
+                drawMinimalSong(
+                    context, canvas, request, cover, minimalPalette,
+                    extraBold, semiBold, medium,
+                    width.toFloat(), height.toFloat(), s,
+                )
+            }
+            return@withContext bitmap
+        }
 
         val cardW = 864f * s
         val cardLeft = (width - cardW) / 2f
         val cardPad = 68f * s
         val contentW = (cardW - cardPad * 2f).toInt().coerceAtLeast(1)
 
-        val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
         if (useLyrics) {
             drawLyricsCard(
-                context, canvas, request, cover, backdrop, vividAccent,
+                context, canvas, request, cover, vividAccent,
                 selectedLyrics, extraBold, semiBold, medium,
                 cardLeft, cardW, cardPad, contentW, height.toFloat(), width, s,
             )
@@ -228,9 +301,20 @@ internal object StoryCardRenderer {
         backdrop: StoryBackdrop,
         vividAccent: Int,
         meshInts: IntArray,
+        minimalPalette: MinimalPalette,
     ) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         when (backdrop) {
+            StoryBackdrop.MINIMAL -> {
+                paint.shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    intArrayOf(minimalPalette.bgTop, minimalPalette.bgMid, minimalPalette.bgBottom),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(0f, 0f, w, h, paint)
+                return
+            }
             StoryBackdrop.COVER_MESH -> {
                 canvas.drawColor(0xFF07050A.toInt())
                 val reach = max(w, h) * 0.75f
@@ -253,25 +337,6 @@ internal object StoryCardRenderer {
                 )
                 canvas.drawRect(0f, 0f, w, h, paint)
             }
-            StoryBackdrop.DUSK -> {
-                paint.shader = LinearGradient(0f, 0f, 0f, h, DUSK_COLORS, DUSK_STOPS, Shader.TileMode.CLAMP)
-                canvas.drawRect(0f, 0f, w, h, paint)
-                val sunR = max(w, h) * 0.48f
-                paint.shader = RadialGradient(
-                    w * 0.66f, h * 0.72f, sunR,
-                    intArrayOf(0x8CFFCC80.toInt(), 0x44FF8C5A, 0x00FF8C5A),
-                    floatArrayOf(0f, 0.42f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-                canvas.drawRect(0f, 0f, w, h, paint)
-                paint.shader = LinearGradient(
-                    0f, 0f, 0f, h,
-                    intArrayOf(0x3D000000, 0x5E000000),
-                    null,
-                    Shader.TileMode.CLAMP,
-                )
-                canvas.drawRect(0f, 0f, w, h, paint)
-            }
             StoryBackdrop.DARK -> {
                 canvas.drawColor(0xFF0B0707.toInt())
                 paint.shader = RadialGradient(
@@ -287,6 +352,152 @@ internal object StoryCardRenderer {
             alpha = 26
         }
         canvas.drawRect(0f, 0f, w, h, grainPaint)
+    }
+
+    private fun drawMinimalBrandHeader(
+        context: Context,
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        iconSize: Float,
+        palette: MinimalPalette,
+        semiBold: Typeface,
+        s: Float,
+    ) {
+        val radius = iconSize / 2f
+        val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.headerTint }
+        canvas.drawCircle(left + radius, top + radius, radius, circlePaint)
+
+        ContextCompat.getDrawable(context, R.drawable.tarane_icon_monochrome)?.mutate()?.let { mark ->
+            mark.setTint(palette.bgMid)
+            val pad = (-4f * s).toInt()
+            mark.setBounds(
+                (left + pad).toInt(),
+                (top + pad).toInt(),
+                (left + iconSize - pad).toInt(),
+                (top + iconSize - pad).toInt(),
+            )
+            mark.draw(canvas)
+        }
+
+        val brandPaint = textPaint(semiBold, 27f * s, palette.headerTint, -0.02f)
+        val baseline = top + radius - (brandPaint.descent() + brandPaint.ascent()) / 2f
+        canvas.drawText("Tarane", left + iconSize + 10f * s, baseline, brandPaint)
+    }
+
+    private fun drawMinimalSong(
+        context: Context,
+        canvas: Canvas,
+        request: StoryRequest,
+        cover: Bitmap?,
+        palette: MinimalPalette,
+        extraBold: Typeface,
+        semiBold: Typeface,
+        medium: Typeface,
+        totalW: Float,
+        totalH: Float,
+        s: Float,
+    ) {
+        val artSize = 406f * s
+        val left = (totalW - artSize) / 2f
+        val contentW = artSize.toInt().coerceAtLeast(1)
+
+        val titleText = request.title.ifBlank { "Untitled" }
+        val artistText = request.artist.trim()
+        val subtitleText = if (artistText.isNotEmpty()) "$artistText • Song" else "Song"
+
+        val titlePaint = textPaint(extraBold, 50f * s, Color.WHITE, -0.03f)
+        val subtitlePaint = textPaint(medium, 25f * s, palette.subtitleTint, -0.005f)
+
+        val titleLayout = staticLayout(titleText, titlePaint, contentW, maxLines = 2, lineSpacingMult = 1.06f)
+        val subtitleLayout = staticLayout(subtitleText, subtitlePaint, contentW, maxLines = 1)
+
+        val headerH = 34f * s
+        val gapHeaderToCover = 27f * s
+        val gapCoverToTitle = 34f * s
+        val gapTitleToSubtitle = 18f * s
+
+        val blockH = headerH + gapHeaderToCover + artSize + gapCoverToTitle +
+            titleLayout.height + gapTitleToSubtitle + subtitleLayout.height
+        var y = (totalH - blockH) * 0.465f
+
+        drawMinimalBrandHeader(context, canvas, left, y, headerH, palette, semiBold, s)
+        y += headerH + gapHeaderToCover
+
+        drawCover(context, canvas, cover, left, y, artSize, 10f * s, s, drawBorder = false)
+        y += artSize + gapCoverToTitle
+
+        drawLayout(canvas, titleLayout, left, y)
+        y += titleLayout.height + gapTitleToSubtitle
+
+        drawLayout(canvas, subtitleLayout, left, y)
+    }
+
+    private fun drawMinimalLyrics(
+        context: Context,
+        canvas: Canvas,
+        request: StoryRequest,
+        cover: Bitmap?,
+        palette: MinimalPalette,
+        selectedLyrics: List<String>,
+        extraBold: Typeface,
+        semiBold: Typeface,
+        medium: Typeface,
+        canvasWidth: Int,
+        totalH: Float,
+        s: Float,
+    ) {
+        val colW = 740f * s
+        val left = (canvasWidth - colW) / 2f
+        val contentW = colW.toInt().coerceAtLeast(1)
+
+        val headerH = 34f * s
+        val thumbSize = 96f * s
+        val trackGap = 22f * s
+        val trackTextW = (contentW - thumbSize - trackGap).toInt().coerceAtLeast(1)
+
+        val titlePaint = textPaint(extraBold, 32f * s, Color.WHITE, -0.02f)
+        val artistText = request.artist.trim()
+        val subtitleText = if (artistText.isNotEmpty()) "$artistText • Lyrics" else "Lyrics"
+        val subtitlePaint = textPaint(medium, 24f * s, palette.subtitleTint, 0f)
+
+        val titleLayout = staticLayout(request.title.ifBlank { "Untitled" }, titlePaint, trackTextW, maxLines = 2, lineSpacingMult = 1.08f)
+        val subtitleLayout = staticLayout(subtitleText, subtitlePaint, trackTextW, maxLines = 1)
+        val trackTextH = titleLayout.height + 8f * s + subtitleLayout.height
+        val trackRowH = max(thumbSize, trackTextH)
+
+        val barW = 6f * s
+        val barGap = 24f * s
+        val quoteW = (contentW - barW - barGap).toInt().coerceAtLeast(1)
+        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, canvasWidth), Color.WHITE, -0.025f)
+        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
+        val lineGap = 18f * s
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
+
+        val gapHeaderToTrack = 36f * s
+        val gapTrackToQuote = 44f * s
+        val blockH = headerH + gapHeaderToTrack + trackRowH + gapTrackToQuote + quoteBlockH
+        var y = (totalH - blockH) * 0.47f
+
+        drawMinimalBrandHeader(context, canvas, left, y, headerH, palette, semiBold, s)
+        y += headerH + gapHeaderToTrack
+
+        drawCover(context, canvas, cover, left, y + (trackRowH - thumbSize) / 2f, thumbSize, 10f * s, s, drawBorder = false)
+        val textTop = y + (trackRowH - trackTextH) / 2f
+        drawLayout(canvas, titleLayout, left + thumbSize + trackGap, textTop)
+        drawLayout(canvas, subtitleLayout, left + thumbSize + trackGap, textTop + titleLayout.height + 8f * s)
+        y += trackRowH + gapTrackToQuote
+
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.subtitleTint }
+        canvas.drawRoundRect(RectF(left, y + 4f * s, left + barW, y + quoteBlockH - 4f * s), barW / 2f, barW / 2f, barPaint)
+
+        var lineY = y
+        val quoteX = left + barW + barGap
+        quoteLayouts.forEachIndexed { idx, layout ->
+            drawLayout(canvas, layout, quoteX, lineY)
+            lineY += layout.height
+            if (idx < quoteLayouts.lastIndex) lineY += lineGap
+        }
     }
 
     private fun drawSongCard(
@@ -365,7 +576,6 @@ internal object StoryCardRenderer {
         canvas: Canvas,
         request: StoryRequest,
         cover: Bitmap?,
-        backdrop: StoryBackdrop,
         vividAccent: Int,
         selectedLyrics: List<String>,
         extraBold: Typeface,
@@ -428,17 +638,7 @@ internal object StoryCardRenderer {
 
         val quoteTop = y
         val quoteBottom = quoteTop + quoteBlockH
-        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            if (backdrop == StoryBackdrop.DUSK) {
-                shader = LinearGradient(
-                    x, quoteTop, x, quoteBottom,
-                    0xFFFFB347.toInt(), 0xFFFF5C8A.toInt(),
-                    Shader.TileMode.CLAMP,
-                )
-            } else {
-                color = vividAccent
-            }
-        }
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vividAccent }
         canvas.drawRoundRect(RectF(x, quoteTop + 4f * s, x + barW, quoteBottom - 4f * s), barW / 2f, barW / 2f, barPaint)
 
         var lineY = quoteTop
@@ -506,6 +706,7 @@ internal object StoryCardRenderer {
         size: Float,
         radius: Float,
         s: Float,
+        drawBorder: Boolean = true,
     ) {
         val path = smoothRoundedRectPath(left, top, left + size, top + size, radius)
         val save = canvas.save()
@@ -529,12 +730,14 @@ internal object StoryCardRenderer {
         }
         canvas.restoreToCount(save)
 
-        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * s
-            color = 0x24FFECE1
+        if (drawBorder) {
+            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.5f * s
+                color = 0x24FFECE1
+            }
+            canvas.drawPath(path, border)
         }
-        canvas.drawPath(path, border)
     }
 
     private fun drawDivider(canvas: Canvas, left: Float, right: Float, y: Float, s: Float) {

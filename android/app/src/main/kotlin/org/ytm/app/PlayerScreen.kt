@@ -74,7 +74,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import org.ytm.app.core.LocalGlass
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CloseFullscreen
@@ -83,8 +82,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.ui.platform.LocalContext
-import org.ytm.app.core.Links
-import org.ytm.app.core.share
 import org.ytm.app.playback.toTrack
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.selected
@@ -426,10 +423,8 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         onClick = { options = false; sleepPicker = true })
                     DropdownMenuItem(text = { Text(if (nerd) "Hide stats for nerds" else "Stats for nerds") },
                         leadingIcon = { Icon(Icons.Filled.Info, null) }, onClick = { options = false; nerd = !nerd })
-                    DropdownMenuItem(text = { Text("Share to Story") }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
+                    DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
                         onClick = { options = false; model.shareCurrentStory() })
-                    DropdownMenuItem(text = { Text("Share song") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
-                        onClick = { options = false; share(context, song.mediaMetadata.title?.toString().orEmpty(), Links.song(id)) })
                     val extras = song.mediaMetadata.extras
                     val ids = extras?.getStringArray("artistIds").orEmpty()
                     extras?.getStringArray("artistNames").orEmpty().forEachIndexed { i, name ->

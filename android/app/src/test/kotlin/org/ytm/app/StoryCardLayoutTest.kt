@@ -64,4 +64,34 @@ class StoryCardLayoutTest {
         assertEquals("tarane-midnight-city-live.png", StoryFormatting.safeFileName("Midnight City (Live!)"))
         assertEquals("tarane-story.png", StoryFormatting.safeFileName("!!!"))
     }
+
+    @Test fun backdropStylesExposeMinimalCoverMeshAndDarkWithoutDusk() {
+        assertEquals(
+            listOf(StoryBackdrop.MINIMAL, StoryBackdrop.COVER_MESH, StoryBackdrop.DARK),
+            StoryBackdrop.entries,
+        )
+        assertEquals("Minimal", StoryBackdrop.MINIMAL.label)
+    }
+
+    @Test fun minimalPaletteDerivesMonochromeGradientAndPastelSubtitleFromCoverHue() {
+        // Green cover accent similar to the reference image (#277C4C).
+        val green = MinimalPalette.fromColor(0xFF277C4C.toInt())
+        val (topH, topS, topV) = MinimalPalette.rgbToHsv(green.bgTop)
+        val (_, _, midV) = MinimalPalette.rgbToHsv(green.bgMid)
+        val (_, _, botV) = MinimalPalette.rgbToHsv(green.bgBottom)
+        val (subH, subS, subV) = MinimalPalette.rgbToHsv(green.subtitleTint)
+
+        assertTrue("Expected green hue (~146°), got $topH", topH in 135f..155f)
+        assertTrue("Expected saturated dark backdrop, got $topS", topS > 0.6f)
+        assertTrue("Expected top brighter than mid and bottom", topV > midV && midV > botV)
+        assertTrue("Expected subtitle to keep cover hue, got $subH", subH in 135f..155f)
+        assertTrue("Expected soft pastel subtitle tint", subS in 0.15f..0.35f && subV > 0.85f)
+
+        // Greyscale cover should stay neutral without inventing a hue.
+        val grey = MinimalPalette.fromColor(0xFF808080.toInt())
+        val (_, greyTopS, _) = MinimalPalette.rgbToHsv(grey.bgTop)
+        val (_, greySubS, _) = MinimalPalette.rgbToHsv(grey.subtitleTint)
+        assertEquals(0f, greyTopS, 1e-3f)
+        assertEquals(0f, greySubS, 1e-3f)
+    }
 }
