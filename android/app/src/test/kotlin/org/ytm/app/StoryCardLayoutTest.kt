@@ -65,12 +65,15 @@ class StoryCardLayoutTest {
         assertEquals("tarane-story.png", StoryFormatting.safeFileName("!!!"))
     }
 
-    @Test fun backdropStylesExposeMinimalCoverMeshAndDarkWithoutDusk() {
+    @Test fun backdropStylesExposeMinimalMinimalMeshCoverMeshAndDarkWithoutDusk() {
         assertEquals(
-            listOf(StoryBackdrop.MINIMAL, StoryBackdrop.COVER_MESH, StoryBackdrop.DARK),
+            listOf(StoryBackdrop.MINIMAL, StoryBackdrop.MINIMAL_MESH, StoryBackdrop.COVER_MESH, StoryBackdrop.DARK),
             StoryBackdrop.entries,
         )
         assertEquals("Minimal", StoryBackdrop.MINIMAL.label)
+        assertEquals("Minimal mesh", StoryBackdrop.MINIMAL_MESH.label)
+        assertTrue(StoryBackdrop.MINIMAL.isMinimal)
+        assertTrue(StoryBackdrop.MINIMAL_MESH.isMinimal)
     }
 
     @Test fun minimalPaletteDerivesMonochromeGradientAndPastelSubtitleFromCoverHue() {
@@ -93,5 +96,9 @@ class StoryCardLayoutTest {
         val (_, greySubS, _) = MinimalPalette.rgbToHsv(grey.subtitleTint)
         assertEquals(0f, greyTopS, 1e-3f)
         assertEquals(0f, greySubS, 1e-3f)
+
+        // Hex formatting for Instagram background colors.
+        assertEquals("#09331C", MinimalPalette.toHexRgb(0xFF09331C.toInt()))
+        assertEquals("#020C06", MinimalPalette.toHexRgb(0x80020C06.toInt()))
     }
 }

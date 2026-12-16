@@ -192,6 +192,43 @@ internal fun StoryShareSheet(
         }
     }
 
+    fun exportInstagram() {
+        if (busyAction != null) return
+        busyAction = BusyAction.INSTAGRAM
+        scope.launch {
+            try {
+                val cover = if (coverLoaded) coverBitmap else StoryCardRenderer.loadCover(context, request.coverUrl)
+                val assets = StoryCardRenderer.renderForInstagram(
+                    context = context,
+                    request = request,
+                    cover = cover,
+                    mode = mode,
+                    backdrop = activeStyle,
+                    selectedLyrics = selectedLines,
+                )
+                val (stickerUri, backgroundUri) = StoryShare.writeInstagramAssets(context, assets)
+                if (StoryShare.openInstagramStory(
+                        context = context,
+                        stickerUri = stickerUri,
+                        backgroundUri = backgroundUri,
+                        topBackgroundColor = assets.topBackgroundColor,
+                        bottomBackgroundColor = assets.bottomBackgroundColor,
+                    )
+                ) {
+                    close()
+                } else {
+                    onMessage("Could not open Instagram Stories.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                onMessage("Could not prepare share image.")
+            } finally {
+                busyAction = null
+            }
+        }
+    }
+
     fun saveStory() = exportAndRun(BusyAction.SAVE) { full ->
         if (StoryShare.saveToGallery(context, full, request.title)) {
             onMessage("Saved to Pictures/Tarane.")
@@ -306,7 +343,10 @@ internal fun StoryShareSheet(
             }
 
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = Dimens.gutter),
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = Dimens.gutter),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
                 styles.forEachIndexed { index, style ->
@@ -395,13 +435,8 @@ internal fun StoryShareSheet(
                         borderColor = Color(0xFFDD2A7B).copy(alpha = 0.45f),
                         loading = busyAction == BusyAction.INSTAGRAM,
                         enabled = busyAction == null,
-                    ) {
-                        exportAndRun(BusyAction.INSTAGRAM) { full ->
-                            val uri = StoryShare.writeCachePng(context, full)
-                            if (StoryShare.openInstagramStory(context, uri)) close()
-                            else onMessage("Could not open Instagram Stories.")
-                        }
-                    }
+                        onClick = ::exportInstagram,
+                    )
                 }
 
                 val waPkg = availability.whatsAppPackage

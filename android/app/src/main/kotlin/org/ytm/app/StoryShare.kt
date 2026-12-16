@@ -45,19 +45,52 @@ internal object StoryShare {
     suspend fun writeCachePng(context: Context, bitmap: Bitmap): Uri = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "stories").apply { mkdirs() }
         dir.listFiles()?.forEach { old -> if (old.isFile) old.delete() }
-        val file = File(dir, "tarane-story.png")
+        writePng(context, dir, "tarane-story.png", bitmap)
+    }
+
+    suspend fun writeInstagramAssets(
+        context: Context,
+        assets: InstagramStoryAssets,
+    ): Pair<Uri, Uri?> = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "stories").apply { mkdirs() }
+        dir.listFiles()?.forEach { old -> if (old.isFile) old.delete() }
+        val stickerUri = writePng(context, dir, "tarane-story-sticker.png", assets.sticker)
+        val backgroundUri = assets.background?.let { writePng(context, dir, "tarane-story-bg.png", it) }
+        stickerUri to backgroundUri
+    }
+
+    private fun writePng(context: Context, dir: File, fileName: String, bitmap: Bitmap): Uri {
+        val file = File(dir, fileName)
         FileOutputStream(file).use { out ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Could not encode story image" }
         }
-        FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     }
 
-    fun openInstagramStory(context: Context, uri: Uri): Boolean {
+    fun openInstagramStory(
+        context: Context,
+        stickerUri: Uri,
+        backgroundUri: Uri? = null,
+        topBackgroundColor: String? = null,
+        bottomBackgroundColor: String? = null,
+    ): Boolean {
         val intent = Intent(INSTAGRAM_ACTION)
-            .setDataAndType(uri, "image/png")
+            .setPackage(INSTAGRAM)
             .putExtra("source_application", context.packageName)
+            .putExtra("interactive_asset_uri", stickerUri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.grantUriPermission(INSTAGRAM, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val clip = ClipData.newRawUri("Tarane Story", stickerUri)
+        if (backgroundUri != null) {
+            intent.setDataAndType(backgroundUri, "image/png")
+            clip.addItem(ClipData.Item(backgroundUri))
+            context.grantUriPermission(INSTAGRAM, backgroundUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } else {
+            intent.type = "image/png"
+            if (topBackgroundColor != null) intent.putExtra("top_background_color", topBackgroundColor)
+            if (bottomBackgroundColor != null) intent.putExtra("bottom_background_color", bottomBackgroundColor)
+        }
+        intent.clipData = clip
+        context.grantUriPermission(INSTAGRAM, stickerUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         return try {
             context.startActivity(intent)
             true

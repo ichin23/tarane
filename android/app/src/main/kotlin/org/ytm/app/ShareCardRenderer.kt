@@ -37,8 +37,12 @@ import kotlin.random.Random
 
 internal enum class StoryBackdrop(val label: String) {
     MINIMAL("Minimal"),
+    MINIMAL_MESH("Minimal mesh"),
     COVER_MESH("Cover mesh"),
     DARK("Dark"),
+    ;
+
+    val isMinimal: Boolean get() = this == MINIMAL || this == MINIMAL_MESH
 }
 
 internal data class MinimalPalette(
@@ -68,6 +72,8 @@ internal data class MinimalPalette(
                 subtitleTint = hsvToArgb(h, (s * 0.38f).coerceIn(0.16f, 0.30f), 0.91f),
             )
         }
+
+        fun toHexRgb(argb: Int): String = String.format(java.util.Locale.US, "#%06X", argb and 0x00FFFFFF)
 
         internal fun rgbToHsv(argb: Int): Triple<Float, Float, Float> {
             val r = ((argb shr 16) and 0xFF) / 255f
@@ -180,6 +186,13 @@ internal object StoryFormatting {
     }
 }
 
+internal data class InstagramStoryAssets(
+    val sticker: Bitmap,
+    val background: Bitmap? = null,
+    val topBackgroundColor: String? = null,
+    val bottomBackgroundColor: String? = null,
+)
+
 /**
  * Renders 9:16 PNG Story/Status cards off the main thread in Tarane's glass & dusk visual style.
  */
@@ -251,12 +264,12 @@ internal object StoryCardRenderer {
         val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
         val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
-        val minimalPalette = MinimalPalette.fromColor(coverAccent ?: 0xFF666666.toInt())
+        val minimalPalette = minimalPaletteFor(backdrop, coverAccent)
 
         drawBackdrop(canvas, width.toFloat(), height.toFloat(), backdrop, vividAccent, meshInts, minimalPalette)
 
         val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
-        if (backdrop == StoryBackdrop.MINIMAL) {
+        if (backdrop.isMinimal) {
             if (useLyrics) {
                 drawMinimalLyrics(
                     context, canvas, request, cover, minimalPalette,
@@ -294,6 +307,289 @@ internal object StoryCardRenderer {
         bitmap
     }
 
+    /**
+     * Renders separate sticker + background assets for Instagram Stories so the card can be
+     * pinched, dragged, and rotated freely inside Instagram's composer.
+     */
+    suspend fun renderForInstagram(
+        context: Context,
+        request: StoryRequest,
+        cover: Bitmap?,
+        mode: StoryMode,
+        backdrop: StoryBackdrop,
+        selectedLyrics: List<String>,
+    ): InstagramStoryAssets = withContext(Dispatchers.Default) {
+        val extraBold = loadFont(context, R.font.inter_extrabold, Typeface.DEFAULT_BOLD)
+        val semiBold = loadFont(context, R.font.inter_semibold, Typeface.DEFAULT_BOLD)
+        val medium = loadFont(context, R.font.inter_medium, Typeface.DEFAULT)
+
+        val coverAccent = cover?.let(ArtAccent::of)
+        val accentInt = coverAccent ?: ArtAccent.DEFAULT
+        val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
+        val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
+        val minimalPalette = minimalPaletteFor(backdrop, coverAccent)
+
+        val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
+        if (backdrop == StoryBackdrop.MINIMAL) {
+            val sticker = if (useLyrics) {
+                renderMinimalLyricsSticker(
+                    context, request, cover, minimalPalette,
+                    selectedLyrics, extraBold, semiBold, medium,
+                )
+            } else {
+                renderMinimalSongSticker(
+                    context, request, cover, minimalPalette,
+                    extraBold, semiBold, medium,
+                )
+            }
+            return@withContext InstagramStoryAssets(
+                sticker = sticker,
+                background = null,
+                topBackgroundColor = MinimalPalette.toHexRgb(minimalPalette.bgTop),
+                bottomBackgroundColor = MinimalPalette.toHexRgb(minimalPalette.bgBottom),
+            )
+        }
+
+        val background = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+        drawBackdrop(
+            Canvas(background), WIDTH.toFloat(), HEIGHT.toFloat(),
+            backdrop, vividAccent, meshInts, minimalPalette,
+        )
+
+        val sticker = if (backdrop == StoryBackdrop.MINIMAL_MESH) {
+            if (useLyrics) {
+                renderMinimalLyricsSticker(
+                    context, request, cover, minimalPalette,
+                    selectedLyrics, extraBold, semiBold, medium,
+                )
+            } else {
+                renderMinimalSongSticker(
+                    context, request, cover, minimalPalette,
+                    extraBold, semiBold, medium,
+                )
+            }
+        } else if (useLyrics) {
+            renderLyricsCardSticker(
+                context, request, cover, vividAccent,
+                selectedLyrics, extraBold, semiBold, medium,
+            )
+        } else {
+            renderSongCardSticker(
+                context, request, cover, vividAccent,
+                extraBold, semiBold, medium,
+            )
+        }
+        InstagramStoryAssets(sticker = sticker, background = background)
+    }
+
+    private fun minimalPaletteFor(backdrop: StoryBackdrop, coverAccent: Int?): MinimalPalette {
+        val base = MinimalPalette.fromColor(coverAccent ?: 0xFF666666.toInt())
+        if (backdrop != StoryBackdrop.MINIMAL_MESH) return base
+        // Over the brighter Cover mesh backdrop, lift the header tint so the brand mark reads cleanly.
+        val (h, s, _) = MinimalPalette.rgbToHsv(base.headerTint)
+        return base.copy(
+            bgMid = 0xFF141016.toInt(),
+            headerTint = MinimalPalette.hsvToArgb(h, s, 0.80f),
+        )
+    }
+
+    private fun renderMinimalSongSticker(
+        context: Context,
+        request: StoryRequest,
+        cover: Bitmap?,
+        palette: MinimalPalette,
+        extraBold: Typeface,
+        semiBold: Typeface,
+        medium: Typeface,
+    ): Bitmap {
+        val s = 1.5f
+        val artSize = 406f * s
+        val contentW = artSize.toInt().coerceAtLeast(1)
+        val titleText = request.title.ifBlank { "Untitled" }
+        val artistText = request.artist.trim()
+        val subtitleText = if (artistText.isNotEmpty()) "$artistText • Song" else "Song"
+
+        val titlePaint = textPaint(extraBold, 50f * s, Color.WHITE, -0.03f)
+        val subtitlePaint = textPaint(medium, 25f * s, palette.subtitleTint, -0.005f)
+        val titleLayout = staticLayout(titleText, titlePaint, contentW, maxLines = 2, lineSpacingMult = 1.06f)
+        val subtitleLayout = staticLayout(subtitleText, subtitlePaint, contentW, maxLines = 1)
+
+        val headerH = 34f * s
+        val gapHeaderToCover = 27f * s
+        val gapCoverToTitle = 34f * s
+        val gapTitleToSubtitle = 18f * s
+        val blockH = headerH + gapHeaderToCover + artSize + gapCoverToTitle +
+            titleLayout.height + gapTitleToSubtitle + subtitleLayout.height
+
+        val pad = 24f * s
+        val bmpW = (artSize + pad * 2f).toInt().coerceAtLeast(1)
+        val bmpH = (blockH + pad * 2f).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        var y = pad
+        drawMinimalBrandHeader(context, canvas, pad, y, headerH, palette, semiBold, s)
+        y += headerH + gapHeaderToCover
+        drawCover(context, canvas, cover, pad, y, artSize, 10f * s, s, drawBorder = false)
+        y += artSize + gapCoverToTitle
+        drawLayout(canvas, titleLayout, pad, y)
+        y += titleLayout.height + gapTitleToSubtitle
+        drawLayout(canvas, subtitleLayout, pad, y)
+        return bitmap
+    }
+
+    private fun renderMinimalLyricsSticker(
+        context: Context,
+        request: StoryRequest,
+        cover: Bitmap?,
+        palette: MinimalPalette,
+        selectedLyrics: List<String>,
+        extraBold: Typeface,
+        semiBold: Typeface,
+        medium: Typeface,
+    ): Bitmap {
+        val s = 1.2f
+        val virtualW = (WIDTH * s).toInt()
+        val colW = 740f * s
+        val contentW = colW.toInt().coerceAtLeast(1)
+
+        val headerH = 34f * s
+        val thumbSize = 96f * s
+        val trackGap = 22f * s
+        val trackTextW = (contentW - thumbSize - trackGap).toInt().coerceAtLeast(1)
+
+        val titlePaint = textPaint(extraBold, 32f * s, Color.WHITE, -0.02f)
+        val artistText = request.artist.trim()
+        val subtitleText = if (artistText.isNotEmpty()) "$artistText • Lyrics" else "Lyrics"
+        val subtitlePaint = textPaint(medium, 24f * s, palette.subtitleTint, 0f)
+
+        val titleLayout = staticLayout(request.title.ifBlank { "Untitled" }, titlePaint, trackTextW, maxLines = 2, lineSpacingMult = 1.08f)
+        val subtitleLayout = staticLayout(subtitleText, subtitlePaint, trackTextW, maxLines = 1)
+        val trackTextH = titleLayout.height + 8f * s + subtitleLayout.height
+        val trackRowH = max(thumbSize, trackTextH)
+
+        val barW = 6f * s
+        val barGap = 24f * s
+        val quoteW = (contentW - barW - barGap).toInt().coerceAtLeast(1)
+        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, virtualW), Color.WHITE, -0.025f)
+        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
+        val lineGap = 18f * s
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
+
+        val gapHeaderToTrack = 36f * s
+        val gapTrackToQuote = 44f * s
+        val blockH = headerH + gapHeaderToTrack + trackRowH + gapTrackToQuote + quoteBlockH
+
+        val pad = 24f * s
+        val bmpW = (colW + pad * 2f).toInt().coerceAtLeast(1)
+        val bmpH = (blockH + pad * 2f).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        var y = pad
+        drawMinimalBrandHeader(context, canvas, pad, y, headerH, palette, semiBold, s)
+        y += headerH + gapHeaderToTrack
+
+        drawCover(context, canvas, cover, pad, y + (trackRowH - thumbSize) / 2f, thumbSize, 10f * s, s, drawBorder = false)
+        val textTop = y + (trackRowH - trackTextH) / 2f
+        drawLayout(canvas, titleLayout, pad + thumbSize + trackGap, textTop)
+        drawLayout(canvas, subtitleLayout, pad + thumbSize + trackGap, textTop + titleLayout.height + 8f * s)
+        y += trackRowH + gapTrackToQuote
+
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.subtitleTint }
+        canvas.drawRoundRect(RectF(pad, y + 4f * s, pad + barW, y + quoteBlockH - 4f * s), barW / 2f, barW / 2f, barPaint)
+
+        var lineY = y
+        val quoteX = pad + barW + barGap
+        quoteLayouts.forEachIndexed { idx, layout ->
+            drawLayout(canvas, layout, quoteX, lineY)
+            lineY += layout.height
+            if (idx < quoteLayouts.lastIndex) lineY += lineGap
+        }
+        return bitmap
+    }
+
+    private fun renderSongCardSticker(
+        context: Context,
+        request: StoryRequest,
+        cover: Bitmap?,
+        vividAccent: Int,
+        extraBold: Typeface,
+        semiBold: Typeface,
+        medium: Typeface,
+    ): Bitmap {
+        val s = 1f
+        val cardW = 864f
+        val cardPad = 68f
+        val contentW = (cardW - cardPad * 2f).toInt().coerceAtLeast(1)
+        val artSize = cardW - cardPad * 2f
+        val titleText = request.title.ifBlank { "Untitled" }
+        val artistText = request.artist
+        val albumText = request.album?.trim()?.takeIf { it.isNotEmpty() && it != titleText }
+
+        val titleLayout = staticLayout(titleText, textPaint(extraBold, 48f, INK, -0.03f), contentW, maxLines = 2, lineSpacingMult = 1.08f)
+        val artistLayout = if (artistText.isNotBlank()) staticLayout(artistText, textPaint(semiBold, 33f, INK_DIM, -0.01f), contentW, maxLines = 1) else null
+        val albumLayout = albumText?.let { staticLayout(it, textPaint(medium, 25f, INK_FAINT, 0f), contentW, maxLines = 1) }
+
+        var contentH = artSize + 48f + titleLayout.height
+        if (artistLayout != null) contentH += 14f + artistLayout.height
+        if (albumLayout != null) contentH += 10f + albumLayout.height
+        contentH += 42f + 34f + 48f
+        val cardH = (contentH + cardPad * 2f).coerceIn(920f, 1460f)
+
+        val shadowPad = 68f
+        val bmpW = (cardW + shadowPad * 2f).toInt()
+        val bmpH = (cardH + shadowPad * 2f).toInt()
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        drawSongCard(
+            context, Canvas(bitmap), request, cover, vividAccent,
+            extraBold, semiBold, medium,
+            shadowPad, cardW, cardPad, contentW, bmpH.toFloat(), s,
+        )
+        return bitmap
+    }
+
+    private fun renderLyricsCardSticker(
+        context: Context,
+        request: StoryRequest,
+        cover: Bitmap?,
+        vividAccent: Int,
+        selectedLyrics: List<String>,
+        extraBold: Typeface,
+        semiBold: Typeface,
+        medium: Typeface,
+    ): Bitmap {
+        val s = 1f
+        val cardW = 864f
+        val cardPad = 68f
+        val contentW = (cardW - cardPad * 2f).toInt().coerceAtLeast(1)
+
+        val thumbSize = 124f
+        val headerTextW = (contentW - thumbSize - 28f).toInt().coerceAtLeast(1)
+        val headerTitle = staticLayout(request.title.ifBlank { "Untitled" }, textPaint(extraBold, 33f, INK, -0.02f), headerTextW, maxLines = 2, lineSpacingMult = 1.08f)
+        val headerArtist = if (request.artist.isNotBlank()) staticLayout(request.artist, textPaint(medium, 26f, INK_DIM, 0f), headerTextW, maxLines = 1) else null
+        val headerH = max(thumbSize, headerTitle.height + (headerArtist?.let { 8f + it.height } ?: 0f))
+
+        val quoteW = (contentW - 7f - 28f).toInt().coerceAtLeast(1)
+        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, WIDTH), INK, -0.025f)
+        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + 18f * (quoteLayouts.size - 1).coerceAtLeast(0)
+
+        val contentH = headerH + 36f + 44f + quoteBlockH + 48f + 34f + 48f
+        val cardH = (contentH + cardPad * 2f).coerceIn(760f, 1480f)
+
+        val shadowPad = 68f
+        val bmpW = (cardW + shadowPad * 2f).toInt()
+        val bmpH = (cardH + shadowPad * 2f).toInt()
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        drawLyricsCard(
+            context, Canvas(bitmap), request, cover, vividAccent,
+            selectedLyrics, extraBold, semiBold, medium,
+            shadowPad, cardW, cardPad, contentW, bmpH.toFloat(), WIDTH, s,
+        )
+        return bitmap
+    }
+
     private fun drawBackdrop(
         canvas: Canvas,
         w: Float,
@@ -315,6 +611,7 @@ internal object StoryCardRenderer {
                 canvas.drawRect(0f, 0f, w, h, paint)
                 return
             }
+            StoryBackdrop.MINIMAL_MESH,
             StoryBackdrop.COVER_MESH -> {
                 canvas.drawColor(0xFF07050A.toInt())
                 val reach = max(w, h) * 0.75f
