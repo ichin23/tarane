@@ -279,6 +279,10 @@ interface SongActions {
         if (songs.isNotEmpty()) play(songs, songs.indices.random(), playlist)
     }
     fun enqueue(track: Track, next: Boolean)
+    fun enqueueMany(tracks: List<Track>, next: Boolean) {
+        val ordered = if (next) tracks.asReversed() else tracks
+        ordered.forEach { enqueue(it, next) }
+    }
     fun radio(track: Track)
     fun tapRadio(track: Track) = radio(track)
     fun download(tracks: List<Track>, playlist: String? = null)
@@ -286,6 +290,9 @@ interface SongActions {
     fun removeDownload(track: Track) {}
     fun likeSong(track: Track) {}
     fun addToPlaylist(track: Track)
+    fun addManyToPlaylist(tracks: List<Track>) {
+        tracks.firstOrNull()?.let(::addToPlaylist)
+    }
     fun removeFromPlaylist(track: Track, playlistId: String, setId: String)
     /** Takes a song or an artist out of rotation for a while (see [Snooze]). */
     fun snooze(snooze: Snooze) {}
@@ -688,15 +695,17 @@ fun QuickPicksGrid(title: String, songs: List<Track>, rows: Int = 4, header: @Co
     if (visible.isEmpty()) return
     val columns = visible.chunked(rows)
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    header()
-    LazyRow(
-        state = state,
-        flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state, androidx.compose.foundation.gestures.snapping.SnapPosition.Start),
-        contentPadding = PaddingValues(end = Dimens.gutter),
-    ) {
-        items(columns.size) { c ->
-            Column(Modifier.width(if (columns.size > 1) 310.dp else 400.dp)) {
-                columns[c].forEach { index -> TrackRow(songs, index) }
+    Column(Modifier.fillMaxWidth()) {
+        header()
+        LazyRow(
+            state = state,
+            flingBehavior = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state, androidx.compose.foundation.gestures.snapping.SnapPosition.Start),
+            contentPadding = PaddingValues(end = if (columns.size > 1) Dimens.gutter else 0.dp),
+        ) {
+            items(columns.size) { c ->
+                Column(if (columns.size > 1) Modifier.width(310.dp) else Modifier.fillParentMaxWidth()) {
+                    columns[c].forEach { index -> TrackRow(songs, index) }
+                }
             }
         }
     }
@@ -778,7 +787,13 @@ fun CardShelf(
                         if (card.target is Target.Playlist && LocalHomeLayout.current != null && manage == null) {
                             var open by remember(card.target) { mutableStateOf(false) }
                             Box {
-                                GlassIconButton(Icons.Filled.MoreVert, "More options for ${card.title}", size = 36.dp) { open = true }
+                                IconButton(onClick = { open = true }) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "More options for ${card.title}",
+                                        tint = glass.inkDim,
+                                    )
+                                }
                                 DropdownMenu(open, onDismissRequest = { open = false }) {
                                     HomePinItem(card) { open = false }
                                 }

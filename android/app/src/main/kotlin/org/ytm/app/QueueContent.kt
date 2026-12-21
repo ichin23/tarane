@@ -135,9 +135,9 @@ internal fun InlineQueue(model: PlayerModel, state: Playing, modifier: Modifier 
                 }
                 // Clear everything after the song playing, last first so the indices hold.
                 if (upcoming.isNotEmpty() && !jam.guest && selection.isEmpty()) TextButton(onClick = {
-                    val removed = upcoming.map { it.index to it.value }
-                    model.removeFromQueue(removed.map { it.second.mediaId }.toSet())
-                    feedback.show("Cleared upcoming queue", "Undo") { model.restoreQueueItems(removed) }
+                    model.clearUpcomingQueue { removed, gen ->
+                        feedback.show("Cleared upcoming queue", "Undo") { model.restoreQueueItems(removed, gen) }
+                    }
                 }, modifier = Modifier.padding(end = 8.dp, top = 8.dp)) { Text("Clear") }
             }
         }
@@ -235,13 +235,11 @@ private fun QueueRow(model: PlayerModel, state: Playing, index: Int, item: Media
                             when {
                                 past < -width * 0.35f -> {
                                     tick()
-                                    val idx = indexNow()
                                     swipe.animateTo(-width, tween(160))
-                                    if (idx >= 0) {
-                                        model.remove(idx)
-                                        val title = item.mediaMetadata.title?.toString().orEmpty()
+                                    model.removeQueueItem(item.mediaId) { removed, gen ->
+                                        val title = removed.second.mediaMetadata.title?.toString().orEmpty()
                                         val label = if (title.isNotBlank()) "Removed “$title”" else "Removed from queue"
-                                        feedback.show(label, "Undo") { model.restoreQueueItems(listOf(idx to item)) }
+                                        feedback.show(label, "Undo") { model.restoreQueueItems(listOf(removed), gen) }
                                     }
                                 }
                                 past > width * 0.35f -> {

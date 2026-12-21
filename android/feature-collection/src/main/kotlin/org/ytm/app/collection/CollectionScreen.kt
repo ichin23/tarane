@@ -10,7 +10,7 @@ import org.ytm.app.core.LocalFeedback
 import uniffi.ytm_ffi.DuplicatePolicy
 import uniffi.ytm_ffi.PlaylistRemoval
 import org.ytm.app.core.LocalDownloadedSongs
-import org.ytm.app.core.TrackSelectionBar
+import org.ytm.app.core.TrackSelectionTopBar
 import org.ytm.app.core.toggleSelection
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -380,15 +380,18 @@ private class CollectionViewModel(
     private var saveJob: Job? = null
     private val removing = mutableSetOf<String>()
 
-    fun removeSong(track: Track, setId: String) {
+    fun removeSong(track: Track, setId: String, feedback: org.ytm.app.core.FeedbackController) {
         val details = (state.value.content as? LoadState.Ready)?.value ?: return
         if (kind != CollectionKind.PLAYLIST || !details.editable || setId !in details.setIds || !removing.add(setId)) return
+        val account = music.accountRevision.value
         viewModelScope.launch {
             try {
                 when (val result = load { music.client().removeFromPlaylist(id, listOf(PlaylistRemoval(track.id, setId))) }) {
                     is LoadState.Ready -> {
                         music.playlistsChanged()
-                        messages.tryEmit(FeedbackMessage("Removed “${track.title}”", "Undo") { reAddSong(track) })
+                        feedback.show("Removed “${track.title}”", "Undo") {
+                            reAddSong(music, id, track, account, feedback)
+                        }
                     }
                     is LoadState.Failed -> messages.tryEmit(FeedbackMessage(result.message))
                     LoadState.Loading -> Unit
@@ -399,11 +402,19 @@ private class CollectionViewModel(
         }
     }
 
-    fun reAddSong(track: Track) {
-        viewModelScope.launch {
-            when (val result = load { music.client().addToPlaylist(id, listOf(track), DuplicatePolicy.ADD) }) {
+    private fun reAddSong(
+        music: MusicRepository,
+        playlistId: String,
+        track: Track,
+        account: Long,
+        feedback: org.ytm.app.core.FeedbackController,
+    ) {
+        // Use application scope so Undo still works after leaving this playlist screen.
+        music.scope.launch {
+            if (music.accountRevision.value != account) return@launch
+            when (val result = load { music.client().addToPlaylist(playlistId, listOf(track), DuplicatePolicy.SKIP) }) {
                 is LoadState.Ready -> music.playlistsChanged()
-                is LoadState.Failed -> messages.tryEmit(FeedbackMessage(result.message))
+                is LoadState.Failed -> feedback.show(result.message)
                 LoadState.Loading -> Unit
             }
         }
@@ -527,7 +538,8 @@ fun CollectionScreen(
     val bottom = LocalChromePadding.current.calculateBottomPadding() + 16.dp
     var selected by remember(model, details == null, state.editing) { mutableStateOf(emptySet<Int>()) }
     val downloaded = LocalDownloadedSongs.current
-    val selectedDownloads = selected.mapNotNull { details?.tracks?.getOrNull(it)?.id }.toSet().intersect(downloaded)
+    val selectedTracks = selected.sorted().mapNotNull { details?.tracks?.getOrNull(it) }
+    val selectedDownloads = selectedTracks.map { it.id }.toSet().intersect(downloaded)
     val removals = selected.mapNotNull { index ->
         val track = details?.tracks?.getOrNull(index) ?: return@mapNotNull null
         val setId = details.setIds.getOrNull(index) ?: return@mapNotNull null
@@ -540,7 +552,7 @@ fun CollectionScreen(
         }
     } else null
     Box(Modifier.fillMaxSize().background(page)) {
-        LazyColumn(state = list, contentPadding = PaddingValues(bottom = bottom + if (selected.isEmpty()) 0.dp else 104.dp)) {
+        LazyColumn(state = list, contentPadding = PaddingValues(bottom = bottom)) {
             when (val result = state.content) {
                 LoadState.Loading -> item {
                     Column(Modifier.statusBarsPadding().padding(top = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -624,7 +636,7 @@ fun CollectionScreen(
                                 setId = setId,
                                 swipeToLike = kind == CollectionKind.PLAYLIST && id != LIKED_MUSIC,
                                 swipeToRemove = setId?.takeIf { canSwipeRemove }?.let { rowId ->
-                                    { model.removeSong(loaded.tracks[index], rowId) }
+                                    { model.removeSong(loaded.tracks[index], rowId, feedback) }
                                 },
                                 number = if (kind == CollectionKind.ALBUM) index + 1 else null,
                                 selected = if (selected.isEmpty()) null else index in selected,
@@ -656,32 +668,28 @@ fun CollectionScreen(
         }
         BackHandler(enabled = state.editing) { model.finishEditing() }
         BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
-        val barCollapsed = headerCollapsed || selected.isNotEmpty() || state.editing
-        val barTitle = when {
-            selected.isNotEmpty() -> "${selected.size} selected"
-            state.editing -> "Edit order"
-            else -> details?.title.orEmpty()
+        if (selectedTracks.isNotEmpty()) {
+            TrackSelectionTopBar(
+                tracks = selectedTracks,
+                downloads = selectedDownloads,
+                music = music,
+                clear = { selected = emptySet() },
+                containerColor = page,
+                remove = remove,
+            )
+        } else {
+            DetailTopBar(
+                title = if (state.editing) "Edit order" else details?.title.orEmpty(),
+                collapsed = headerCollapsed || state.editing,
+                onBack = { if (state.editing) model.finishEditing() else onBack() },
+                containerColor = page,
+                backIcon = Icons.AutoMirrored.Filled.ArrowBack,
+                backDescription = if (state.editing) "Finish editing" else "Back",
+                trailing = if (state.editing) ({
+                    GlassChip("Done", selected = true) { model.finishEditing() }
+                }) else null,
+            )
         }
-        val handleBack: () -> Unit = {
-            when {
-                selected.isNotEmpty() -> selected = emptySet()
-                state.editing -> model.finishEditing()
-                else -> onBack()
-            }
-        }
-        DetailTopBar(
-            title = barTitle,
-            collapsed = barCollapsed,
-            onBack = handleBack,
-            containerColor = page,
-            backIcon = if (selected.isNotEmpty()) Icons.Filled.Close else Icons.AutoMirrored.Filled.ArrowBack,
-            backDescription = if (selected.isNotEmpty()) "Clear selection" else if (state.editing) "Finish editing" else "Back",
-            trailing = if (state.editing) ({
-                GlassChip("Done", selected = true) { model.finishEditing() }
-            }) else null,
-        )
-        TrackSelectionBar(selected.size, selectedDownloads, music, { selected = emptySet() },
-            Modifier.align(Alignment.BottomCenter).padding(bottom = bottom - 16.dp), remove = remove)
     }
 }
 

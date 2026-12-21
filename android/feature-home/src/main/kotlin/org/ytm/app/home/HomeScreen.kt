@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +62,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.ytm.app.core.CardShelf
 import org.ytm.app.core.chromePadding
@@ -164,7 +166,7 @@ fun HomeScreen(
     val tabReselect = LocalTabReselect.current
     val list = rememberLazyListState()
     androidx.compose.runtime.LaunchedEffect(tabReselect, list) {
-        tabReselect.collect { route ->
+        tabReselect.collectLatest { route ->
             if (route == "home") list.animateScrollToItem(0)
         }
     }
@@ -244,9 +246,18 @@ fun HomeScreen(
                 item { QuickPicksGrid("On this phone", onPhone.take(24)) }
             }
             if ((pins.isNotEmpty() || recents.isNotEmpty()) && "Jump back in" !in hidden) item(key = "jump-back-in") {
-                HomeSectionHeader("Jump back in", { hideSection("Jump back in") }, openHistory)
-                CardShelf("Pinned", pins, onTarget, header = {})
-                QuickPicksGrid("Recent", recents, rows = 2, header = {})
+                Column(Modifier.fillMaxWidth()) {
+                    HomeSectionHeader("Jump back in", { hideSection("Jump back in") }, openHistory)
+                    if (pins.isNotEmpty()) {
+                        CardShelf("Pinned", pins, onTarget, header = {})
+                    }
+                    if (pins.isNotEmpty() && recents.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                    }
+                    if (recents.isNotEmpty()) {
+                        QuickPicksGrid("Recent", recents, rows = 2, header = {})
+                    }
+                }
             }
             when (val result = state.content) {
                 LoadState.Loading -> item { Column { SkeletonRows(4); SkeletonShelf(); SkeletonShelf() } }
@@ -284,8 +295,11 @@ fun HomeScreen(
 
 @Composable
 private fun HomeSectionHeader(title: String, hide: () -> Unit, history: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start = Dimens.gutter, end = Dimens.gutter, top = 18.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = Dimens.gutter, end = Dimens.gutter - 6.dp, top = 18.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1)
         if (history != null) GlassChip("History", selected = false, onClick = history)
         HomeSectionMenu(hide)

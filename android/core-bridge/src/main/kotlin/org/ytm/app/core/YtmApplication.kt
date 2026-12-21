@@ -78,6 +78,8 @@ class YtmApplication : Application() {
 
 class MusicRepository internal constructor(private val application: Application) {
     internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** Application-lifetime scope for background/Undo work that outlives individual screens. */
+    val scope: CoroutineScope get() = applicationScope
     val settings = PlaybackSettings(application, applicationScope)
     val playlistResume by lazy { PlaylistResume(application) }
     val homeLayout by lazy { HomeLayout(application) }

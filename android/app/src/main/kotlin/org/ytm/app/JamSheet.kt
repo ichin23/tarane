@@ -50,7 +50,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import org.ytm.app.core.Dimens
+import org.ytm.app.core.FeedbackMessage
 import org.ytm.app.core.GlassButton
 import org.ytm.app.core.GlassIconButton
 import org.ytm.app.core.GlowButton
@@ -73,8 +76,8 @@ internal fun JamSheet(model: PlayerModel, invitation: String) {
     val glass = LocalGlass.current
     val feedback = LocalFeedback.current
     val sheetSnackbars = remember { SnackbarHostState() }
-    LaunchedEffect(feedback, sheetSnackbars) {
-        feedback.messages.collectLatest { msg ->
+    LaunchedEffect(model, feedback, sheetSnackbars) {
+        merge(model.messages.map { FeedbackMessage(it) }, feedback.messages).collectLatest { msg ->
             sheetSnackbars.currentSnackbarData?.dismiss()
             val result = sheetSnackbars.showSnackbar(
                 message = msg.text,

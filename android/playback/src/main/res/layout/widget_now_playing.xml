@@ -7,15 +7,15 @@
     android:background="@drawable/widget_background"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingEnd="10dp"
-    android:paddingTop="10dp"
-    android:paddingBottom="10dp">
+    android:paddingStart="10dp"
+    android:paddingEnd="8dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
 
     <ImageView
         android:id="@+id/widget_cover"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:background="@drawable/widget_cover_frame"
         android:clipToOutline="true"
         android:importantForAccessibility="no"
@@ -25,8 +25,8 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="6dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="4dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -62,7 +62,7 @@
 
         <ImageButton
             android:id="@+id/widget_like"
-            android:layout_width="40dp"
+            android:layout_width="36dp"
             android:layout_height="48dp"
             android:background="@drawable/widget_button"
             android:contentDescription="@string/widget_like"
@@ -71,7 +71,7 @@
 
         <ImageButton
             android:id="@+id/widget_previous"
-            android:layout_width="40dp"
+            android:layout_width="36dp"
             android:layout_height="48dp"
             android:background="@drawable/widget_button"
             android:contentDescription="@string/widget_previous"
@@ -80,10 +80,10 @@
 
         <ImageButton
             android:id="@+id/widget_play"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:layout_marginEnd="4dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="2dp"
             android:background="@drawable/widget_play_button"
             android:contentDescription="@string/widget_play"
             android:src="@drawable/widget_play"
@@ -91,7 +91,7 @@
 
         <ImageButton
             android:id="@+id/widget_next"
-            android:layout_width="40dp"
+            android:layout_width="36dp"
             android:layout_height="48dp"
             android:background="@drawable/widget_button"
             android:contentDescription="@string/widget_next"

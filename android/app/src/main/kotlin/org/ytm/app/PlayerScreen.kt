@@ -415,8 +415,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
         if (fast) fastPanelReturn = false
         val target = if (mode == PlayerMode.COVER) 0f else 1f
         if (fast) {
-            val durationMs = (panel.value * 140f).toInt().coerceIn(55, 140)
-            panel.animateTo(target, tween(durationMs, easing = FastOutLinearInEasing))
+            panel.animateTo(target, PlayerMotion.fastDismissSpring())
         } else {
             panel.animateTo(target, PlayerMotion.panelSpring())
         }
@@ -727,9 +726,10 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
             }
         }
         PredictiveBackHandler(enabled = mode != PlayerMode.COVER && !controlsHidden && !fullLyrics) { backEvents ->
+            val start = panel.value
             try {
                 backEvents.collect { event ->
-                    panel.snapTo((1f - event.progress.coerceIn(0f, 1f) * 0.55f).coerceIn(0f, 1f))
+                    panel.snapTo((start * (1f - event.progress.coerceIn(0f, 1f) * 0.45f)).coerceIn(0f, 1f))
                 }
                 fastPanelReturn = true
                 mode = PlayerMode.COVER

@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.activity.compose.BackHandler
 import org.ytm.app.core.DetailTopBar
 import org.ytm.app.core.LocalChromePadding
-import org.ytm.app.core.TrackSelectionBar
+import org.ytm.app.core.TrackSelectionTopBar
 import org.ytm.app.core.toggleSelection
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
@@ -114,13 +114,14 @@ internal fun OfflinePlaylistScreen(music: MusicRepository, rows: List<DownloadRo
     val selection = selected
     val back: () -> Unit = { if (selected.isEmpty()) close() else selected = emptySet() }
     BackHandler(enabled = selection.isNotEmpty(), onBack = back)
+    val selectedTracks = remember(all, selection) { all.filter { it.id in selection } }
     val selectedDownloads = done.mapNotNull { it.videoId.takeIf(selection::contains) }.toSet()
     val listState = rememberLazyListState()
     val headerCollapsed by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 420 }
     }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = chromePadding(if (selected.isEmpty()) 16.dp else 120.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = chromePadding(16.dp)) {
             item { Spacer(Modifier.height(52.dp)) }
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.gutter, vertical = Dimens.gap),
@@ -184,16 +185,20 @@ internal fun OfflinePlaylistScreen(music: MusicRepository, rows: List<DownloadRo
                 }
             }
         }
-        DetailTopBar(
-            title = if (selected.isNotEmpty()) "${selected.size} selected" else OFFLINE_PLAYLIST,
-            collapsed = selected.isNotEmpty() || headerCollapsed,
-            onBack = back,
-            backIcon = if (selected.isNotEmpty()) Icons.Filled.Close else Icons.AutoMirrored.Filled.ArrowBack,
-            backDescription = if (selected.isNotEmpty()) "Clear selection" else "Back",
-        )
-        TrackSelectionBar(selection.size, selectedDownloads, music, { selected = emptySet() },
-            Modifier.align(Alignment.BottomCenter).padding(bottom = LocalChromePadding.current.calculateBottomPadding()),
-        )
+        if (selectedTracks.isNotEmpty()) {
+            TrackSelectionTopBar(
+                tracks = selectedTracks,
+                downloads = selectedDownloads,
+                music = music,
+                clear = { selected = emptySet() },
+            )
+        } else {
+            DetailTopBar(
+                title = OFFLINE_PLAYLIST,
+                collapsed = headerCollapsed,
+                onBack = back,
+            )
+        }
     }
     if (confirmAll) AlertDialog(
         onDismissRequest = { confirmAll = false },

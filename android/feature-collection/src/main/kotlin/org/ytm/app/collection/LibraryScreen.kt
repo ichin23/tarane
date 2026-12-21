@@ -14,6 +14,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.ytm.app.core.CardShelf
 import org.ytm.app.core.LoadState
@@ -113,7 +114,7 @@ fun LibraryScreen(
     val list = rememberLazyListState()
     val tabReselect = LocalTabReselect.current
     LaunchedEffect(tabReselect, list) {
-        tabReselect.collect { route ->
+        tabReselect.collectLatest { route ->
             if (route == "library") list.animateScrollToItem(0)
         }
     }

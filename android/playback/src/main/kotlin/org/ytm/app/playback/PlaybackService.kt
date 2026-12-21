@@ -97,35 +97,6 @@ class PlaybackService : MediaLibraryService() {
         return super.onUpdateNotificationAsync(session, startInForegroundRequired || roomActive)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == NowPlayingWidget.ACTION_WIDGET_LIKE) {
-            val music = (application as YtmApplication).music
-            val videoId = engine.currentMediaItem?.videoId ?: intent.getStringExtra(NowPlayingWidget.EXTRA_VIDEO_ID)
-            if (!videoId.isNullOrBlank()) {
-                scope.launch {
-                    val wasLiked = music.edits.pendingLike(videoId) ?: withContext(Dispatchers.IO) {
-                        runCatching { music.client().songRating(videoId) == uniffi.ytm_ffi.SongRating.LIKE }.getOrDefault(false)
-                    }
-                    val wanted = !wasLiked
-                    NowPlayingWidget.show(this@PlaybackService, engine, likedOverride = wanted)
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            val sent = music.edits.sendOrKeep(
-                                org.ytm.app.core.PendingEdit(
-                                    kind = if (wanted) org.ytm.app.core.EditKind.LIKE else org.ytm.app.core.EditKind.UNLIKE,
-                                    videoId = videoId,
-                                ),
-                            ) { music.client().like(videoId, wanted) }
-                            if (sent) music.playlistsChanged()
-                        }
-                    }
-                }
-            }
-            return START_NOT_STICKY
-        }
-        return super.onStartCommand(intent, flags, startId)
-    }
-
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!roomActive) super.onTaskRemoved(rootIntent)
     }
@@ -157,6 +128,7 @@ class PlaybackService : MediaLibraryService() {
         val players = PlayerSwitch(player(true), player(false))
         engine = players.player
         val queue = SongQueue(engine, music, scope)
+        activeQueue = queue
         jam = JamSession(engine, queue, music, scope, ::roomChanged, getSystemService(android.media.AudioManager::class.java))
         JamControls.session = jam
         engine.addListener(jam)
@@ -394,6 +366,7 @@ class PlaybackService : MediaLibraryService() {
         session.takeIf { controllerInfo.uid == applicationInfo.uid || controllerInfo.isTrusted || controllerInfo.packageName in CARS }
 
     override fun onDestroy() {
+        activeQueue = null
         youtubeHistory.close()
         dj.release()
         liveLyrics.stop()
@@ -409,6 +382,17 @@ class PlaybackService : MediaLibraryService() {
         crossfader.release()
         engine.release()
         super.onDestroy()
+    }
+
+    internal companion object {
+        @Volatile private var activeQueue: Player? = null
+
+        /** Handles widget transport buttons directly on the live session player when the service is running. */
+        fun handleWidgetTransport(action: String): Boolean {
+            val player = activeQueue ?: return false
+            WidgetActionReceiver.applyTransport(player, action)
+            return true
+        }
     }
 }
 

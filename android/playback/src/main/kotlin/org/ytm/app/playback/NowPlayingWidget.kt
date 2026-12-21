@@ -12,7 +12,6 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.RemoteViews
@@ -22,6 +21,8 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.ytm.app.core.ArtAccent
 import org.ytm.app.core.Covers
@@ -34,7 +35,7 @@ internal enum class WidgetBucket { COMPACT, BAR, EXPANDED }
 
 /**
  * Responsive Material 3 Expressive home-screen widget:
- * - Adapts between compact pill (2x1/3x1), bar (4x1), and expanded card (3x2/4x2+) via Android 12+
+ * - Adapts between compact pill (2x1/3x1), bar (4x1+), and expanded card (3x2/4x2+) via Android 12+
  *   [SizeF] responsive RemoteViews (and [onAppWidgetOptionsChanged] on API 26–30).
  * - Uses Material You dynamic colors when idle and live [ArtAccent] cover tinting while playing.
  * - Shares a single downsampled [Bitmap] across all responsive layouts to stay well below
@@ -66,20 +67,24 @@ class NowPlayingWidget : AppWidgetProvider() {
     )
 
     internal companion object {
-        const val ACTION_WIDGET_LIKE = "org.ytm.app.playback.WIDGET_LIKE"
-        const val EXTRA_VIDEO_ID = "videoId"
         private const val COVER_PX = 192
+        internal const val BAR_MIN_WIDTH_DP = 300
+        internal const val EXPANDED_MIN_WIDTH_DP = 200
+        internal const val EXPANDED_MIN_HEIGHT_DP = 152
 
         @Volatile private var last: NowPlaying? = null
         private var coverUrl: String? = null
         private var coverBitmap: Bitmap? = null
         private var coverAccent: Int? = null
         private var likedVideoId: String? = null
-        private var likedValue: Boolean = false
+        private var likedValue: Boolean? = null
+        private var ratingFetchedVideoId: String? = null
+        private var ratingAccountRevision: Long = -1L
+        private var ratingGeneration: Long = 0L
 
         internal fun selectBucket(widthDp: Int, heightDp: Int): WidgetBucket = when {
-            heightDp >= 125 -> WidgetBucket.EXPANDED
-            widthDp >= 230 -> WidgetBucket.BAR
+            heightDp >= EXPANDED_MIN_HEIGHT_DP && widthDp >= EXPANDED_MIN_WIDTH_DP -> WidgetBucket.EXPANDED
+            widthDp >= BAR_MIN_WIDTH_DP -> WidgetBucket.BAR
             else -> WidgetBucket.COMPACT
         }
 
@@ -99,8 +104,35 @@ class NowPlayingWidget : AppWidgetProvider() {
             return widgetMemoryCapBytes(dm.widthPixels, dm.heightPixels)
         }
 
+        /** Returns the last known liked state for [videoId], or null if unknown. Call on main thread. */
+        internal fun knownLiked(videoId: String): Boolean? =
+            if (likedVideoId == videoId) likedValue else null
+
+        /**
+         * Optimistically applies a widget like tap for [videoId], invalidating older in-flight rating reads.
+         * Returns the previous known state so it can be restored if the write fails. Call on main thread.
+         */
+        internal fun setLikedOptimistic(context: Context, videoId: String, wanted: Boolean): Boolean? {
+            val previous = if (likedVideoId == videoId) likedValue else null
+            ratingGeneration++
+            likedVideoId = videoId
+            likedValue = wanted
+            ratingFetchedVideoId = videoId
+            last?.takeIf { it.videoId == videoId }?.let { push(context, it.copy(liked = wanted)) }
+            return previous
+        }
+
+        /** Restores the heart after a failed like mutation, if [videoId] is still the active track. */
+        internal fun restoreLiked(context: Context, videoId: String, previous: Boolean?) {
+            if (likedVideoId != videoId) return
+            ratingGeneration++
+            likedValue = previous
+            if (previous == null) ratingFetchedVideoId = null
+            last?.takeIf { it.videoId == videoId }?.let { push(context, it.copy(liked = previous == true)) }
+        }
+
         /** Shows [player]'s song, loading its cover and liked status if they changed. Call on main thread. */
-        suspend fun show(context: Context, player: Player, likedOverride: Boolean? = null) {
+        suspend fun show(context: Context, player: Player) {
             val item = player.currentMediaItem
             if (item == null) {
                 clear(context)
@@ -114,52 +146,89 @@ class NowPlayingWidget : AppWidgetProvider() {
             val music = (context.applicationContext as? YtmApplication)?.music
             val useCoverColors = music?.settings?.current?.coverColors != false
 
-            if (likedOverride != null) {
+            val accountRev = music?.accountRevision?.value ?: -1L
+            val trackChanged = likedVideoId != videoId || ratingAccountRevision != accountRev
+            if (trackChanged) {
                 likedVideoId = videoId
-                likedValue = likedOverride
-            } else if (likedVideoId != videoId) {
-                likedVideoId = videoId
-                likedValue = music?.edits?.pendingLike(videoId) ?: false
+                likedValue = music?.edits?.pendingLike(videoId)
+                ratingFetchedVideoId = null
+                ratingAccountRevision = accountRev
+                ratingGeneration++
+            } else {
+                music?.edits?.pendingLike(videoId)?.let { likedValue = it }
             }
+
+            val snapshot = NowPlaying(
+                videoId = videoId,
+                title = title,
+                artist = artist,
+                playing = player.playWhenReady,
+                liked = likedValue == true,
+                cover = coverBitmap.takeIf { url == coverUrl },
+                accentArgb = coverAccent.takeIf { url == coverUrl && useCoverColors },
+            )
+            last = snapshot
+
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidget::class.java))
+            // Avoid network rating lookups and bitmap decoding when zero widgets are placed.
+            if (ids.isEmpty()) return
 
             // Text and controls first, so a slow cover or rating lookup never delays play/pause feedback.
-            push(
-                context,
-                NowPlaying(
-                    videoId = videoId,
-                    title = title,
-                    artist = artist,
-                    playing = player.playWhenReady,
-                    liked = likedValue,
-                    cover = coverBitmap.takeIf { url == coverUrl },
-                    accentArgb = coverAccent.takeIf { url == coverUrl && useCoverColors },
-                ),
-            )
+            updateWidgets(context, manager, ids, snapshot)
 
-            if (likedOverride == null && music != null && music.edits.pendingLike(videoId) == null) {
-                val remoteLiked = withContext(Dispatchers.IO) {
-                    runCatching { music.client().songRating(videoId) == SongRating.LIKE }.getOrNull()
-                }
-                if (remoteLiked != null && likedVideoId == videoId && remoteLiked != likedValue) {
-                    likedValue = remoteLiked
-                    last?.takeIf { it.videoId == videoId }?.let { push(context, it.copy(liked = remoteLiked)) }
-                }
-            }
+            val shouldFetchRating = music != null &&
+                ratingFetchedVideoId != videoId &&
+                music.edits.pendingLike(videoId) == null
+            val shouldLoadCover = url != coverUrl
+            if (!shouldFetchRating && !shouldLoadCover) return
 
-            if (url != coverUrl) {
-                coverUrl = url
-                val loaded = url?.let { cover(context, it) }
-                coverBitmap = loaded?.first
-                coverAccent = loaded?.second
-                val now = last ?: return
-                if (coverUrl == url) {
-                    push(
-                        context,
-                        now.copy(
-                            cover = coverBitmap,
-                            accentArgb = coverAccent.takeIf { useCoverColors },
-                        ),
-                    )
+            val ratingGen = ratingGeneration
+            coroutineScope {
+                if (shouldFetchRating && music != null) {
+                    launch {
+                        val remoteLiked = withContext(Dispatchers.IO) {
+                            runCatching { music.client().songRating(videoId) == SongRating.LIKE }.getOrNull()
+                        }
+                        if (remoteLiked != null && ratingGeneration == ratingGen &&
+                            likedVideoId == videoId && music.accountRevision.value == accountRev) {
+                            ratingFetchedVideoId = videoId
+                            val changed = likedValue != remoteLiked
+                            likedValue = remoteLiked
+                            if (changed) {
+                                last?.takeIf { it.videoId == videoId }?.let { push(context, it.copy(liked = remoteLiked)) }
+                            }
+                        }
+                    }
+                }
+                if (shouldLoadCover) {
+                    launch {
+                        if (url == null) {
+                            coverUrl = null
+                            coverBitmap = null
+                            coverAccent = null
+                            last?.takeIf { it.videoId == videoId }?.let {
+                                push(context, it.copy(cover = null, accentArgb = null))
+                            }
+                        } else {
+                            val loaded = cover(context, url) ?: return@launch
+                            if (last?.videoId != videoId) return@launch
+                            // Commit coverUrl only after decoding succeeds so cancellations never pin stale art.
+                            coverUrl = url
+                            coverBitmap = loaded.first
+                            coverAccent = loaded.second
+                            val now = last ?: return@launch
+                            if (now.videoId == videoId) {
+                                push(
+                                    context,
+                                    now.copy(
+                                        cover = coverBitmap,
+                                        accentArgb = coverAccent.takeIf { useCoverColors },
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -170,7 +239,9 @@ class NowPlayingWidget : AppWidgetProvider() {
             coverBitmap = null
             coverAccent = null
             likedVideoId = null
-            likedValue = false
+            likedValue = null
+            ratingFetchedVideoId = null
+            ratingGeneration++
             push(context, null)
         }
 
@@ -187,8 +258,9 @@ class NowPlayingWidget : AppWidgetProvider() {
                 val responsive = RemoteViews(
                     mapOf(
                         SizeF(140f, 56f) to buildLayout(context, now, WidgetBucket.COMPACT),
-                        SizeF(230f, 56f) to buildLayout(context, now, WidgetBucket.BAR),
-                        SizeF(230f, 125f) to buildLayout(context, now, WidgetBucket.EXPANDED),
+                        SizeF(BAR_MIN_WIDTH_DP.toFloat(), 56f) to buildLayout(context, now, WidgetBucket.BAR),
+                        SizeF(EXPANDED_MIN_WIDTH_DP.toFloat(), EXPANDED_MIN_HEIGHT_DP.toFloat()) to
+                            buildLayout(context, now, WidgetBucket.EXPANDED),
                     ),
                 )
                 manager.updateAppWidget(ids, responsive)
@@ -225,7 +297,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             val r = Color.red(argb) / 255f
             val g = Color.green(argb) / 255f
             val b = Color.blue(argb) / 255f
-            val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            val lum = 0.2126f * r + 0.7152f * g + 0.722f * b
             return if (lum > 0.45f) 0xFF120A0A.toInt() else Color.WHITE
         }
 
@@ -266,8 +338,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             )
             views.setImageViewResource(R.id.widget_play, if (now.playing) R.drawable.widget_pause else R.drawable.widget_play)
             views.setContentDescription(R.id.widget_play, context.getString(if (now.playing) R.string.widget_pause else R.string.widget_play))
-            // Resuming must be allowed to bring the service back to the foreground.
-            views.setOnClickPendingIntent(R.id.widget_play, button(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, !now.playing))
+            views.setOnClickPendingIntent(R.id.widget_play, broadcastAction(context, 902, WidgetActionReceiver.ACTION_PLAY_PAUSE))
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val accent = now.accentArgb
@@ -275,14 +346,14 @@ class NowPlayingWidget : AppWidgetProvider() {
                     views.setColorStateList(R.id.widget_play, "setBackgroundTintList", ColorStateList.valueOf(accent))
                     views.setColorStateList(R.id.widget_play, "setImageTintList", ColorStateList.valueOf(contrastingInk(accent)))
                 } else {
-                    views.setColorStateList(R.id.widget_play, "setBackgroundTintList", null)
-                    views.setColorStateList(R.id.widget_play, "setImageTintList", null)
+                    views.setColorStateList(R.id.widget_play, "setBackgroundTintList", R.color.widget_accent)
+                    views.setColorStateList(R.id.widget_play, "setImageTintList", R.color.widget_on_accent)
                 }
             }
 
             if (bucket != WidgetBucket.COMPACT) {
-                views.setOnClickPendingIntent(R.id.widget_previous, button(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS, false))
-                views.setOnClickPendingIntent(R.id.widget_next, button(context, KeyEvent.KEYCODE_MEDIA_NEXT, false))
+                views.setOnClickPendingIntent(R.id.widget_previous, broadcastAction(context, 903, WidgetActionReceiver.ACTION_PREVIOUS))
+                views.setOnClickPendingIntent(R.id.widget_next, broadcastAction(context, 904, WidgetActionReceiver.ACTION_NEXT))
                 if (bucket == WidgetBucket.EXPANDED) {
                     views.setViewVisibility(R.id.widget_like, View.VISIBLE)
                 }
@@ -296,28 +367,33 @@ class NowPlayingWidget : AppWidgetProvider() {
                 )
                 views.setOnClickPendingIntent(R.id.widget_like, likeButton(context, now.videoId))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val heartTint = if (now.liked) ColorStateList.valueOf(now.accentArgb ?: ArtAccent.DEFAULT) else null
-                    views.setColorStateList(R.id.widget_like, "setImageTintList", heartTint)
+                    if (now.liked) {
+                        val accent = now.accentArgb
+                        if (accent != null) {
+                            views.setColorStateList(R.id.widget_like, "setImageTintList", ColorStateList.valueOf(accent))
+                        } else {
+                            views.setColorStateList(R.id.widget_like, "setImageTintList", R.color.widget_accent)
+                        }
+                    } else {
+                        views.setColorStateList(R.id.widget_like, "setImageTintList", R.color.widget_icon)
+                    }
                 }
             }
             return views
         }
 
         private fun likeButton(context: Context, videoId: String): PendingIntent {
-            val intent = Intent(ACTION_WIDGET_LIKE)
-                .setClass(context, PlaybackService::class.java)
-                .putExtra(EXTRA_VIDEO_ID, videoId)
+            val intent = Intent(WidgetActionReceiver.ACTION_LIKE)
+                .setClass(context, WidgetActionReceiver::class.java)
+                .putExtra(WidgetActionReceiver.EXTRA_VIDEO_ID, videoId)
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            return PendingIntent.getService(context, 901, intent, flags)
+            return PendingIntent.getBroadcast(context, 901, intent, flags)
         }
 
-        /** A media button sent to the playback service, as Media3's own notification sends it. */
-        private fun button(context: Context, key: Int, foreground: Boolean): PendingIntent {
-            val intent = Intent(Intent.ACTION_MEDIA_BUTTON).setClass(context, PlaybackService::class.java)
-                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, key))
+        private fun broadcastAction(context: Context, requestCode: Int, action: String): PendingIntent {
+            val intent = Intent(action).setClass(context, WidgetActionReceiver::class.java)
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            return if (foreground) PendingIntent.getForegroundService(context, key, intent, flags)
-            else PendingIntent.getService(context, key, intent, flags)
+            return PendingIntent.getBroadcast(context, requestCode, intent, flags)
         }
     }
 }

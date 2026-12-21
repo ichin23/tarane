@@ -71,6 +71,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -106,6 +107,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -289,7 +291,7 @@ fun SearchScreen(
     var headingHeightPx by remember { mutableFloatStateOf(0f) }
     var collapsePx by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(tabReselect, list) {
-        tabReselect.collect { route ->
+        tabReselect.collectLatest { route ->
             if (route == "search") {
                 val scrolled = list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 || collapsePx > 0f
                 if (scrolled) {
@@ -362,6 +364,9 @@ fun SearchScreen(
     val hideExplicit = LocalHideExplicit.current
     val readyResults = (state.results as? LoadState.Ready)?.value
 
+    val showHeaderDivider by remember(list) {
+        derivedStateOf { list.canScrollBackward || collapsePx > 2f }
+    }
     Column(Modifier.fillMaxSize().imePadding().nestedScroll(headerNestedScroll)) {
         // Pinned Search header: large heading collapses 1:1 with scroll (exitUntilCollapsed), while query & filters stay pinned.
         Column(Modifier.fillMaxWidth().background(glass.page.copy(alpha = 0.96f)).padding(top = chrome.calculateTopPadding())) {
@@ -460,7 +465,7 @@ fun SearchScreen(
                     }
                 }
             }
-            if (list.canScrollBackward || collapsePx > 2f) {
+            if (showHeaderDivider) {
                 HorizontalDivider(thickness = 1.dp, color = glass.hairline)
             }
         }

@@ -1,9 +1,9 @@
 package org.ytm.app
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +51,6 @@ import androidx.media3.common.MediaItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import org.ytm.app.core.SmoothCornerShape
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -80,25 +79,29 @@ internal class PlayerSheet(private val scope: CoroutineScope) {
     fun open() = settleTo(true, 0f)
     fun close() = settleTo(false, 0f)
 
-    /** Closes crisply after a committed Predictive Back gesture with zero trailing spring tail. */
-    fun closeFromBack(speed: Float = 2.5f) {
+    /** Closes smoothly after a committed Predictive Back gesture with critically-damped deceleration. */
+    fun closeFromBack(speed: Float = 2.0f) {
         open = false
         settling?.cancel()
         settling = scope.launch {
-            val factor = (2.5f / speed.coerceIn(1.8f, 5.0f)).coerceIn(0.6f, 1.0f)
-            val durationMs = (progress * 150f * factor).roundToInt().coerceIn(60, 145)
-            animate(progress, 0f, animationSpec = tween(durationMs, easing = FastOutLinearInEasing)) { value, _ ->
+            animate(
+                initialValue = progress,
+                targetValue = 0f,
+                initialVelocity = -speed.coerceIn(1.2f, 4.0f),
+                animationSpec = PlayerMotion.fastDismissSpring(),
+            ) { value, _ ->
                 progress = value.coerceIn(0f, 1f)
             }
             progress = 0f
         }
     }
 
-    /** Peels the sheet down continuously during an Android Predictive Back swipe (0..1). */
-    fun previewBack(backProgress: Float) {
+    /** Peels the sheet down continuously during an Android Predictive Back swipe (0..1), relative to [startProgress]. */
+    fun previewBack(startProgress: Float, backProgress: Float) {
         settling?.cancel()
         settling = null
-        progress = (1f - backProgress.coerceIn(0f, 1f) * 0.45f).coerceIn(0f, 1f)
+        val eased = backProgress.coerceIn(0f, 1f)
+        progress = (startProgress * (1f - eased * 0.35f)).coerceIn(0f, 1f)
     }
 
     /** Moves the sheet with a finger moving [deltaY] px (down is positive). */
@@ -295,10 +298,10 @@ internal fun SharedCover(song: MediaItem, layer: CoverLayer, sheet: PlayerSheet)
                     (1f - (abs(swipe) / 1400f).coerceAtMost(0.4f)) *
                     (1f - (abs(miniSwipe) / 600f).coerceAtMost(0.5f)) *
                     (1f - miniDrop / PlayerMotion.MINI_DISMISS_FADE.toPx()).coerceIn(0f, 1f)
-                // Corners and shadow are what the slot would show, undone by the scale so they read true.
+                // Corners and shadow use RoundedCornerShape (hardware Outline.Rounded) so sheet drags stay locked at 60/120fps.
                 val corner = (PlayerMotion.MINI_CORNER.toPx() * (1f - e) +
                     (PlayerMotion.FULL_CORNER.toPx() * (1f - p) + PlayerMotion.HEADER_CORNER.toPx() * p) * e) / scale
-                shape = SmoothCornerShape(corner.toDp())
+                shape = RoundedCornerShape(corner.coerceAtLeast(0f))
                 clip = true
                 shadowElevation = PlayerMotion.FULL_SHADOW.toPx() * big
             },

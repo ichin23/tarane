@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.ytm.app.core.Artwork
 import org.ytm.app.core.CoverMosaic
@@ -108,7 +109,7 @@ internal fun DownloadsScreen(
     val list = rememberLazyListState()
     val tabReselect = LocalTabReselect.current
     androidx.compose.runtime.LaunchedEffect(tabReselect, list) {
-        tabReselect.collect { route ->
+        tabReselect.collectLatest { route ->
             if (route == "downloads") list.animateScrollToItem(0)
         }
     }

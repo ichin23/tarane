@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import org.ytm.app.core.*
@@ -99,7 +100,7 @@ internal fun AiChatScreen(
     val list = rememberLazyListState()
     val tabReselect = LocalTabReselect.current
     LaunchedEffect(tabReselect, list) {
-        tabReselect.collect { route ->
+        tabReselect.collectLatest { route ->
             if (route == "ai-mix" && chat.turns.isNotEmpty()) list.animateScrollToItem(0)
         }
     }

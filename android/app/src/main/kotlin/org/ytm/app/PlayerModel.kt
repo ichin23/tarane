@@ -55,6 +55,8 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     private val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
     private val connected = CompletableDeferred<MediaController>()
     private var player: MediaController? = null
+    /** Incremented whenever the queue is replaced so stale Undo actions cannot mutate a new queue. */
+    private var queueGeneration = 0L
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private val mutable = MutableStateFlow(Playing())
     val state = mutable.asStateFlow()
@@ -223,6 +225,7 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
             }
             val indices = if (offline == null) songs.indices.toList() else songs.indices.filter { songs[it].id in offline }
             if (ordered && p.shuffleModeEnabled) p.shuffleModeEnabled = false
+            queueGeneration++
             p.setMediaItems(list.mapIndexed { i, song ->
                 song.asMediaItem(playlist = playlist.takeIf { offline == null }, playlistKey = key, playlistIndex = indices[i])
             }, start, 0)
@@ -291,9 +294,29 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         }
     }
 
+    override fun enqueueMany(tracks: List<Track>, next: Boolean) {
+        if (tracks.isEmpty()) return
+        command { p ->
+            if (jam.value.guest) {
+                val ordered = if (next) tracks.asReversed() else tracks
+                ordered.forEach { track ->
+                    JamControls.request(if (next) JamAction.Next(track) else JamAction.Add(track))
+                }
+                return@command
+            }
+            val empty = p.mediaItemCount == 0
+            val at = if (next && !empty) p.currentMediaItemIndex + 1 else p.mediaItemCount
+            p.addMediaItems(at, tracks.map { it.asMediaItem() })
+            if (empty) { p.prepare(); p.play() }
+            val label = if (tracks.size == 1) "1 song" else "${tracks.size} songs"
+            messages.emit(if (next) "Playing $label next" else "Added $label to queue")
+        }
+    }
+
     override fun radio(track: Track) {
         command { p ->
             if (jam.value.guest) { JamControls.request(JamAction.Add(track)); return@command }
+            queueGeneration++
             p.setMediaItem(track.asMediaItem(radio = true))
             p.prepare()
             p.play()
@@ -522,6 +545,14 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
 
     override fun addToPlaylist(track: Track) { playlistEdit.value = SongPlaylistEdit.Add(track) }
 
+    override fun addManyToPlaylist(tracks: List<Track>) {
+        when (tracks.size) {
+            0 -> Unit
+            1 -> playlistEdit.value = SongPlaylistEdit.Add(tracks.first())
+            else -> playlistEdit.value = SongPlaylistEdit.AddMany(tracks)
+        }
+    }
+
     fun addQueueToPlaylist(ids: Set<String>) {
         val tracks = state.value.queue.filter { it.mediaId in ids }.map { it.toTrack() }
         if (tracks.isNotEmpty()) playlistEdit.value = SongPlaylistEdit.AddMany(tracks)
@@ -535,11 +566,40 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         }
     }
 
-    /** Restores previously removed queue items back to their original indices (used by Undo snackbars). */
-    fun restoreQueueItems(entries: List<Pair<Int, MediaItem>>) = command { player ->
+    /** Removes a single upcoming queue item by [mediaId] at execution time and reports what was actually removed. */
+    fun removeQueueItem(mediaId: String, onRemoved: (Pair<Int, MediaItem>, Long) -> Unit) = command { player ->
         if (jam.value.guest) return@command
+        val index = (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
+            ?: return@command
+        if (index == player.currentMediaItemIndex) return@command
+        val removed = player.getMediaItemAt(index)
+        val gen = queueGeneration
+        player.removeMediaItem(index)
+        onRemoved(index to removed, gen)
+    }
+
+    /** Clears all upcoming items after the currently playing song and reports the removed entries for Undo. */
+    fun clearUpcomingQueue(onCleared: (List<Pair<Int, MediaItem>>, Long) -> Unit) = command { player ->
+        if (jam.value.guest) return@command
+        val start = player.currentMediaItemIndex + 1
+        if (start >= player.mediaItemCount) return@command
+        val removed = (start until player.mediaItemCount).map { it to player.getMediaItemAt(it) }
+        val gen = queueGeneration
+        for (index in player.mediaItemCount - 1 downTo start) {
+            player.removeMediaItem(index)
+        }
+        if (removed.isNotEmpty()) onCleared(removed, gen)
+    }
+
+    /** Restores previously removed queue items back to their original indices if the queue has not been replaced. */
+    fun restoreQueueItems(entries: List<Pair<Int, MediaItem>>, generation: Long) = command { player ->
+        if (jam.value.guest || generation != queueGeneration) return@command
+        val existing = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
         entries.sortedBy { it.first }.forEach { (index, item) ->
-            player.addMediaItem(index.coerceIn(0, player.mediaItemCount), item)
+            if (item.mediaId !in existing) {
+                player.addMediaItem(index.coerceIn(0, player.mediaItemCount), item)
+                existing.add(item.mediaId)
+            }
         }
     }
 

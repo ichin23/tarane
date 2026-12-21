@@ -7,10 +7,11 @@ class WidgetLayoutBucketTest {
     @Test
     fun selectsCompactBarAndExpandedBucketsBySize() {
         assertEquals(WidgetBucket.COMPACT, NowPlayingWidget.selectBucket(widthDp = 160, heightDp = 64))
-        assertEquals(WidgetBucket.COMPACT, NowPlayingWidget.selectBucket(widthDp = 229, heightDp = 110))
-        assertEquals(WidgetBucket.BAR, NowPlayingWidget.selectBucket(widthDp = 230, heightDp = 64))
-        assertEquals(WidgetBucket.BAR, NowPlayingWidget.selectBucket(widthDp = 320, heightDp = 124))
-        assertEquals(WidgetBucket.EXPANDED, NowPlayingWidget.selectBucket(widthDp = 180, heightDp = 125))
+        assertEquals(WidgetBucket.COMPACT, NowPlayingWidget.selectBucket(widthDp = 299, heightDp = 110))
+        assertEquals(WidgetBucket.COMPACT, NowPlayingWidget.selectBucket(widthDp = 180, heightDp = 160))
+        assertEquals(WidgetBucket.BAR, NowPlayingWidget.selectBucket(widthDp = 300, heightDp = 64))
+        assertEquals(WidgetBucket.BAR, NowPlayingWidget.selectBucket(widthDp = 320, heightDp = 151))
+        assertEquals(WidgetBucket.EXPANDED, NowPlayingWidget.selectBucket(widthDp = 200, heightDp = 152))
         assertEquals(WidgetBucket.EXPANDED, NowPlayingWidget.selectBucket(widthDp = 320, heightDp = 220))
     }
 

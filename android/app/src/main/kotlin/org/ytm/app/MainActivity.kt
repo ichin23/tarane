@@ -55,6 +55,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import org.ytm.app.core.glassSurface
 import org.ytm.app.core.pressable
 import androidx.compose.ui.Alignment
@@ -128,6 +129,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -277,7 +279,7 @@ private fun App(
     val tabReselect = remember { MutableSharedFlow<String>(extraBufferCapacity = 1) }
     val pins by music.homeLayout.pins.collectAsStateWithLifecycle()
     val appContext = LocalContext.current
-    LaunchedEffect(pins) { AppShortcuts.sync(appContext, pins) }
+    LaunchedEffect(pins) { withContext(Dispatchers.IO) { AppShortcuts.sync(appContext, pins) } }
     LaunchedEffect(invitation) {
         invitation?.let { model.showJam(it); consumed() }
     }
@@ -341,15 +343,55 @@ private fun App(
         }
     }
 
+    fun openShortcutTab(tabRoute: String) {
+        val startId = nav.graph.findStartDestination().id
+        if (tabRoute == Tab.HOME.route) {
+            val popped = nav.popBackStack(startId, inclusive = false, saveState = false)
+            if (!popped && nav.currentDestination?.route != Tab.HOME.route) {
+                nav.navigate(Tab.HOME.route) {
+                    popUpTo(startId) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        } else {
+            nav.navigate(tabRoute) {
+                popUpTo(startId) { saveState = false }
+                launchSingleTop = true
+                restoreState = false
+            }
+        }
+    }
+
     LaunchedEffect(shortcut, entry != null) {
         if (entry == null) return@LaunchedEffect
         val uri = shortcut ?: return@LaunchedEffect
         when (uri.host) {
-            "home" -> switchTab(Tab.HOME.route)
-            "search" -> switchTab(Tab.SEARCH.route)
-            "library" -> switchTab(Tab.LIBRARY.route)
-            "downloads" -> switchTab(Tab.DOWNLOADS.route)
+            "home" -> openShortcutTab(Tab.HOME.route)
+            "search" -> openShortcutTab(Tab.SEARCH.route)
+            "library" -> openShortcutTab(Tab.LIBRARY.route)
+            "downloads" -> openShortcutTab(Tab.DOWNLOADS.route)
             "playlist" -> uri.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() }?.let { detail(CollectionKind.PLAYLIST, it) }
+            "song" -> {
+                val trackId = uri.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+                val pinned = music.homeLayout.pins.value
+                    .mapNotNull { (it.target as? Target.Song)?.track }
+                    .firstOrNull { it.id == trackId }
+                if (pinned != null) {
+                    model.play(listOf(pinned), 0)
+                } else {
+                    val title = uri.getQueryParameter("t").orEmpty().trim()
+                    val artist = uri.getQueryParameter("a").orEmpty().trim()
+                    val query = "$title $artist".trim()
+                    if (query.isNotEmpty()) {
+                        model.playRequested(
+                            SongRequest(
+                                label = null,
+                                songs = listOf(WantedSong(query = query, title = title.ifEmpty { null }, artist = artist.ifEmpty { null })),
+                            ),
+                        )
+                    }
+                }
+            }
             else -> return@LaunchedEffect
         }
         shortcutTaken()
@@ -399,7 +441,6 @@ private fun App(
     val edit by model.edit.collectAsStateWithLifecycle()
     val accountRevision by music.accountRevision.collectAsStateWithLifecycle()
     LaunchedEffect(accountRevision) { model.closePlaylistEdit() }
-    edit?.let { SongPlaylistDialog(music, it, model::closePlaylistEdit) }
     val preferences by music.settings.values.collectAsStateWithLifecycle()
     val aiRoute = route in setOf(Tab.AI.route, "ai-search", "sing-search", "about-song", "ask")
     LaunchedEffect(route, preferences?.aiEnabled) {
@@ -435,6 +476,7 @@ private fun App(
         LocalPlayableOffline provides playableOffline,
         LocalDownloadNotificationPermission provides requestNotifications,
     ) {
+        edit?.let { SongPlaylistDialog(music, it, model::closePlaylistEdit) }
         val haze = rememberHazeState()
         val online by music.isOnline.collectAsStateWithLifecycle()
         val slow by music.isSlow.collectAsStateWithLifecycle()
@@ -493,18 +535,19 @@ private fun App(
                             withContext(NonCancellable) { preview.animateTo(0f, Motion.defaultSpatial(glass.motion)) }
                         }
                     }
+                    val backClipShape = remember { RoundedCornerShape(22.dp) }
                     Box(
                         Modifier.fillMaxSize().graphicsLayer {
                             val p = preview.value
-                            if (p > 0f) {
-                                val scale = 1f - p * 0.08f
+                            if (p > 0.001f) {
+                                val scale = 1f - p * 0.06f
                                 scaleX = scale
                                 scaleY = scale
                                 val dir = if (swipeEdge == 0) 1f else -1f
-                                translationX = dir * p * 36.dp.toPx()
-                                alpha = 1f - p * 0.25f
+                                translationX = dir * p * 28.dp.toPx()
+                                alpha = 1f - p * 0.2f
                                 clip = true
-                                shape = Shapes.card
+                                shape = backClipShape
                             }
                         },
                     ) {
@@ -694,16 +737,17 @@ private fun App(
                   }
                 // Before the player's own handlers, so lyrics and the queue go back to the cover first.
                 PredictiveBackHandler(enabled = sheet.open) { backEvents ->
+                    val startProgress = sheet.progress
                     val startedAt = android.os.SystemClock.uptimeMillis()
                     var lastProgress = 0f
                     try {
                         backEvents.collect { event ->
                             lastProgress = event.progress.coerceIn(0f, 1f)
-                            sheet.previewBack(lastProgress)
+                            sheet.previewBack(startProgress, lastProgress)
                         }
                         val elapsedSec = ((android.os.SystemClock.uptimeMillis() - startedAt).coerceAtLeast(16L)) / 1000f
-                        val speed = if (lastProgress <= 0.12f || elapsedSec < 0.24f) 4.2f
-                        else (lastProgress / elapsedSec).coerceIn(2.2f, 5.0f)
+                        val speed = if (lastProgress <= 0.12f || elapsedSec < 0.24f) 3.0f
+                        else (lastProgress / elapsedSec).coerceIn(1.5f, 4.0f)
                         sheet.closeFromBack(speed)
                     } catch (_: CancellationException) {
                         sheet.open()

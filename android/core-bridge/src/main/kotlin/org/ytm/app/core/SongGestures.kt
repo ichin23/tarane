@@ -58,6 +58,7 @@ val LocalHoldToLikeMillis = compositionLocalOf<Long?> { null }
  * Horizontal drag that ignores touches starting inside [edgeMargin] of either horizontal edge,
  * so Android's system edge-back gesture is never hijacked by swipeable rows.
  */
+@Composable
 fun Modifier.edgeSafeHorizontalDrag(
     key: Any?,
     edgeMargin: Dp = 28.dp,
@@ -65,28 +66,34 @@ fun Modifier.edgeSafeHorizontalDrag(
     onDragEnd: () -> Unit = {},
     onDragCancel: () -> Unit = {},
     onHorizontalDrag: (Float) -> Unit,
-): Modifier = pointerInput(key, edgeMargin) {
-    val edgePx = edgeMargin.toPx()
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        if (down.position.x < edgePx || down.position.x > size.width - edgePx) {
-            return@awaitEachGesture
-        }
-        var overSlop = 0f
-        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-            change.consume()
-            overSlop = over
-        } ?: return@awaitEachGesture
-        onDragStart()
-        onHorizontalDrag(overSlop)
-        val completed = horizontalDrag(drag.id) { change ->
-            val delta = change.positionChange().x
-            if (delta != 0f) {
-                change.consume()
-                onHorizontalDrag(delta)
+): Modifier {
+    val currentStart by rememberUpdatedState(onDragStart)
+    val currentEnd by rememberUpdatedState(onDragEnd)
+    val currentCancel by rememberUpdatedState(onDragCancel)
+    val currentDrag by rememberUpdatedState(onHorizontalDrag)
+    return pointerInput(key, edgeMargin) {
+        val edgePx = edgeMargin.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.position.x < edgePx || down.position.x > size.width - edgePx) {
+                return@awaitEachGesture
             }
+            var overSlop = 0f
+            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                change.consume()
+                overSlop = over
+            } ?: return@awaitEachGesture
+            currentStart()
+            currentDrag(overSlop)
+            val completed = horizontalDrag(drag.id) { change ->
+                val delta = change.positionChange().x
+                if (delta != 0f) {
+                    change.consume()
+                    currentDrag(delta)
+                }
+            }
+            if (completed) currentEnd() else currentCancel()
         }
-        if (completed) onDragEnd() else onDragCancel()
     }
 }
 
@@ -201,7 +208,6 @@ internal fun SongSwipeRow(like: (() -> Unit)?, remove: (() -> Unit)?, content: @
     val leftAction = rememberUpdatedState(if (ltr) remove else like)
     val offset = remember { Animatable(0f) }
     var widthPx by remember { mutableFloatStateOf(1f) }
-    val threshold = widthPx * 0.30f
     val x = offset.value
 
     Box(Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }) {
@@ -210,9 +216,10 @@ internal fun SongSwipeRow(like: (() -> Unit)?, remove: (() -> Unit)?, content: @
             val fromStart = x > 0f
             val liking = fromStart == ltr
             val color = if (liking) glass.glow else MaterialTheme.colorScheme.error
+            val exposeStart = fromStart == ltr
             Box(
                 Modifier.matchParentSize().background(color.copy(alpha = 0.22f)).padding(horizontal = 20.dp),
-                contentAlignment = if (fromStart) Alignment.CenterStart else Alignment.CenterEnd,
+                contentAlignment = if (exposeStart) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Icon(
                     if (liking) Icons.Filled.Favorite else Icons.Filled.RemoveCircleOutline,
@@ -230,6 +237,7 @@ internal fun SongSwipeRow(like: (() -> Unit)?, remove: (() -> Unit)?, content: @
                     key = Pair(rightAction.value != null, leftAction.value != null),
                     onDragEnd = {
                         val current = offset.value
+                        val threshold = widthPx * 0.30f
                         scope.launch {
                             when {
                                 current > threshold && rightAction.value != null -> {
