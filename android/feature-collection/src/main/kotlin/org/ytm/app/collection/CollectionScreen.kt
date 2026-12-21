@@ -625,7 +625,11 @@ fun CollectionScreen(
                     if (needle.isNotEmpty() && visible.isEmpty()) item { MessageRow("No songs match “$needle”.") }
                     if (visible.isNotEmpty()) {
                         if (kind == CollectionKind.ARTIST) item { SectionHeader(loaded.tracksTitle) }
-                        items(visible, key = { index -> loaded.setIds.getOrNull(index) ?: "track-$index" }) { index ->
+                        items(
+                            visible,
+                            key = { index -> loaded.setIds.getOrNull(index) ?: "track-$index" },
+                            contentType = { "track" },
+                        ) { index ->
                             val setId = loaded.setIds.getOrNull(index)
                             val canSwipeRemove = kind == CollectionKind.PLAYLIST && loaded.editable && id != LIKED_MUSIC
                             TrackRow(

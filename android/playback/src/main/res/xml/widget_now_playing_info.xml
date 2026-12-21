@@ -8,7 +8,7 @@
     android:minResizeWidth="140dp"
     android:minResizeHeight="56dp"
     android:maxResizeWidth="530dp"
-    android:maxResizeHeight="320dp"
+    android:maxResizeHeight="530dp"
     android:previewLayout="@layout/widget_now_playing_expanded"
     android:resizeMode="horizontal|vertical"
     android:targetCellWidth="4"

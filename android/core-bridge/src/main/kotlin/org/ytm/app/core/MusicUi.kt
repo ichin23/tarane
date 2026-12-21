@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -143,28 +145,43 @@ fun DetailTopBar(
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val glass = LocalGlass.current
-    val barAlpha by animateFloatAsState(if (collapsed) 0.96f else 0f, Motion.defaultEffects(), label = "detailBar")
-    val titleAlpha by animateFloatAsState(if (collapsed) 1f else 0f, Motion.defaultEffects(), label = "detailTitle")
-    Column(modifier.fillMaxWidth().background(containerColor.copy(alpha = barAlpha))) {
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = Dimens.gap),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            GlassIconButton(backIcon, backDescription, size = 40.dp, onClick = onBack)
-            Text(
-                title,
-                Modifier.weight(1f).graphicsLayer { alpha = titleAlpha },
-                style = MaterialTheme.typography.titleMedium,
-                color = glass.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            trailing?.invoke(this)
-        }
-        if (barAlpha > 0.05f) {
-            HorizontalDivider(thickness = 1.dp, color = glass.hairline.copy(alpha = glass.hairline.alpha * barAlpha))
-        }
+    val barAlpha = animateFloatAsState(if (collapsed) 0.96f else 0f, Motion.defaultEffects(), label = "detailBar")
+    val titleAlpha = animateFloatAsState(if (collapsed) 1f else 0f, Motion.defaultEffects(), label = "detailTitle")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val a = barAlpha.value
+                if (a > 0.001f) {
+                    drawRect(containerColor.copy(alpha = a))
+                    if (a > 0.05f) {
+                        val stroke = 1.dp.toPx()
+                        val y = size.height - stroke / 2f
+                        drawLine(
+                            color = glass.hairline.copy(alpha = glass.hairline.alpha * a),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = stroke,
+                        )
+                    }
+                }
+            }
+            .statusBarsPadding()
+            .height(56.dp)
+            .padding(horizontal = Dimens.gap),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        GlassIconButton(backIcon, backDescription, size = 40.dp, onClick = onBack)
+        Text(
+            title,
+            Modifier.weight(1f).graphicsLayer { alpha = titleAlpha.value },
+            style = MaterialTheme.typography.titleMedium,
+            color = glass.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        trailing?.invoke(this)
     }
 }
 
@@ -289,6 +306,9 @@ interface SongActions {
     /** Takes a downloaded song off the phone. */
     fun removeDownload(track: Track) {}
     fun likeSong(track: Track) {}
+    fun likeSongs(tracks: List<Track>) {
+        tracks.distinctBy { it.id }.forEach(::likeSong)
+    }
     fun addToPlaylist(track: Track)
     fun addManyToPlaylist(tracks: List<Track>) {
         tracks.firstOrNull()?.let(::addToPlaylist)
@@ -378,15 +398,8 @@ fun ActionSheetRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = null) {
-    val actions = LocalSongActions.current
-    val openTarget = LocalOpenTarget.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val requestNotifications = LocalDownloadNotificationPermission.current
-    val glass = LocalGlass.current
-    val downloaded = track.id in LocalDownloadedSongs.current
     var open by remember { mutableStateOf(false) }
     var snoozing by remember { mutableStateOf(false) }
     if (snoozing) SnoozeDialog(track) { snoozing = false }
@@ -398,106 +411,133 @@ private fun SongMenu(track: Track, playlistId: String? = null, setId: String? = 
         )
     }
     if (open) {
-        ModalBottomSheet(
-            onDismissRequest = { open = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
-            containerColor = glass.page,
-            contentColor = glass.ink,
+        SongMenuSheet(
+            track = track,
+            playlistId = playlistId,
+            setId = setId,
+            onDismiss = { open = false },
+            onSnooze = {
+                open = false
+                snoozing = true
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SongMenuSheet(
+    track: Track,
+    playlistId: String?,
+    setId: String?,
+    onDismiss: () -> Unit,
+    onSnooze: () -> Unit,
+) {
+    val actions = LocalSongActions.current
+    val openTarget = LocalOpenTarget.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val requestNotifications = LocalDownloadNotificationPermission.current
+    val glass = LocalGlass.current
+    val downloaded = track.id in LocalDownloadedSongs.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+        containerColor = glass.page,
+        contentColor = glass.ink,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = Dimens.gutter, end = Dimens.gutter, bottom = Dimens.gap),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(start = Dimens.gutter, end = Dimens.gutter, bottom = Dimens.gap),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Artwork(track.thumbs, Modifier.size(56.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            track.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = glass.ink,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            DownloadedBadge(track.id)
-                            if (track.explicit) ExplicitBadge()
-                            val meta = buildList {
-                                val artists = track.artists.joinToString { it.name }
-                                if (artists.isNotBlank()) add(artists)
-                                track.duration?.toLong()?.takeIf { it > 0L }?.let { s -> add("%d:%02d".format(s / 60L, s % 60L)) }
-                            }.joinToString(" · ")
-                            if (meta.isNotBlank()) {
-                                Text(meta, style = MaterialTheme.typography.bodySmall, color = glass.inkDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ActionSheetTile(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", Modifier.weight(1f)) {
-                        open = false
-                        actions.enqueue(track, true)
-                    }
-                    ActionSheetTile(Icons.AutoMirrored.Filled.PlaylistAdd, "Playlist", Modifier.weight(1f)) {
-                        open = false
-                        actions.addToPlaylist(track)
-                    }
-                    ActionSheetTile(
-                        icon = if (downloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
-                        label = if (downloaded) "Saved" else "Download",
-                        modifier = Modifier.weight(1f),
-                        highlighted = downloaded,
-                    ) {
-                        open = false
-                        if (downloaded) actions.removeDownload(track)
-                        else {
-                            requestNotifications()
-                            actions.download(listOf(track))
-                        }
-                    }
-                    ActionSheetTile(Icons.Filled.Share, "Share", Modifier.weight(1f)) {
-                        open = false
-                        share(context, track.title, Links.song(track.id))
-                    }
-                }
-                HorizontalDivider(color = glass.hairline, modifier = Modifier.padding(bottom = 4.dp))
-                HomePinSheetRow(track.homeCard()) { open = false }
-                ActionSheetRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue", { open = false; actions.enqueue(track, false) })
-                ActionSheetRow(Icons.Filled.FavoriteBorder, "Like song", { open = false; actions.likeSong(track) })
-                ActionSheetRow(Icons.Filled.Radio, "Start radio", { open = false; actions.radio(track) })
-                // Every credited artist with a page, then the album.
-                track.artists.mapNotNull { a -> a.id?.let { a.name to it } }.forEach { (name, id) ->
-                    ActionSheetRow(Icons.Filled.Person, "Go to $name", { open = false; openTarget(Target.Artist(id)) })
-                }
-                track.album?.id?.let { album ->
-                    ActionSheetRow(Icons.Filled.Album, "Go to album", { open = false; openTarget(Target.Album(album)) })
-                }
-                LocalAboutSong.current?.let { about ->
-                    ActionSheetRow(Icons.Filled.AutoAwesome, uniffi.ytm_ffi.aiAboutText("menu"), { open = false; about(track) })
-                }
-                ActionSheetRow(Icons.Filled.Snooze, "Snooze…", { open = false; snoozing = true })
-                if (playlistId != null && setId != null) {
-                    HorizontalDivider(color = glass.hairline, modifier = Modifier.padding(vertical = 4.dp))
-                    ActionSheetRow(
-                        icon = Icons.Filled.RemoveCircleOutline,
-                        label = "Remove from playlist",
-                        tint = MaterialTheme.colorScheme.error,
-                        onClick = {
-                            open = false
-                            actions.removeFromPlaylist(track, playlistId, setId)
-                        },
+                Artwork(track.thumbs, Modifier.size(56.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = glass.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        DownloadedBadge(track.id)
+                        if (track.explicit) ExplicitBadge()
+                        val meta = buildList {
+                            val artists = track.artists.joinToString { it.name }
+                            if (artists.isNotBlank()) add(artists)
+                            track.duration?.toLong()?.takeIf { it > 0L }?.let { s -> add("%d:%02d".format(s / 60L, s % 60L)) }
+                        }.joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = glass.inkDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ActionSheetTile(Icons.AutoMirrored.Filled.PlaylistPlay, "Play next", Modifier.weight(1f)) {
+                    onDismiss()
+                    actions.enqueue(track, true)
+                }
+                ActionSheetTile(Icons.AutoMirrored.Filled.PlaylistAdd, "Playlist", Modifier.weight(1f)) {
+                    onDismiss()
+                    actions.addToPlaylist(track)
+                }
+                ActionSheetTile(
+                    icon = if (downloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
+                    label = if (downloaded) "Saved" else "Download",
+                    modifier = Modifier.weight(1f),
+                    highlighted = downloaded,
+                ) {
+                    onDismiss()
+                    if (downloaded) actions.removeDownload(track)
+                    else {
+                        requestNotifications()
+                        actions.download(listOf(track))
+                    }
+                }
+                ActionSheetTile(Icons.Filled.Share, "Share", Modifier.weight(1f)) {
+                    onDismiss()
+                    share(context, track.title, Links.song(track.id))
+                }
+            }
+            HorizontalDivider(color = glass.hairline, modifier = Modifier.padding(bottom = 4.dp))
+            HomePinSheetRow(track.homeCard(), onDismiss)
+            ActionSheetRow(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue", { onDismiss(); actions.enqueue(track, false) })
+            ActionSheetRow(Icons.Filled.FavoriteBorder, "Like song", { onDismiss(); actions.likeSong(track) })
+            ActionSheetRow(Icons.Filled.Radio, "Start radio", { onDismiss(); actions.radio(track) })
+            // Every credited artist with a page, then the album.
+            track.artists.mapNotNull { a -> a.id?.let { a.name to it } }.forEach { (name, id) ->
+                ActionSheetRow(Icons.Filled.Person, "Go to $name", { onDismiss(); openTarget(Target.Artist(id)) })
+            }
+            track.album?.id?.let { album ->
+                ActionSheetRow(Icons.Filled.Album, "Go to album", { onDismiss(); openTarget(Target.Album(album)) })
+            }
+            LocalAboutSong.current?.let { about ->
+                ActionSheetRow(Icons.Filled.AutoAwesome, uniffi.ytm_ffi.aiAboutText("menu"), { onDismiss(); about(track) })
+            }
+            ActionSheetRow(Icons.Filled.Snooze, "Snooze…", onSnooze)
+            if (playlistId != null && setId != null) {
+                HorizontalDivider(color = glass.hairline, modifier = Modifier.padding(vertical = 4.dp))
+                ActionSheetRow(
+                    icon = Icons.Filled.RemoveCircleOutline,
+                    label = "Remove from playlist",
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = {
+                        onDismiss()
+                        actions.removeFromPlaylist(track, playlistId, setId)
+                    },
+                )
             }
         }
     }

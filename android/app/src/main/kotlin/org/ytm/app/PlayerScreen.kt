@@ -72,8 +72,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.tween
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.Orientation
@@ -111,7 +109,6 @@ import uniffi.ytm_ffi.Target
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -409,17 +406,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
     val coverScale = animateFloatAsState(if (state.playing) 1f else PlayerMotion.PAUSED_SCALE, PlayerMotion.pauseSpring, label = "cover")
     // The cover shrinking into the lyrics or queue header (1) and growing back (0).
     val panel = remember { Animatable(if (mode == PlayerMode.COVER) 0f else 1f) }
-    var fastPanelReturn by remember { mutableStateOf(false) }
-    LaunchedEffect(mode) {
-        val fast = mode == PlayerMode.COVER && fastPanelReturn
-        if (fast) fastPanelReturn = false
-        val target = if (mode == PlayerMode.COVER) 0f else 1f
-        if (fast) {
-            panel.animateTo(target, PlayerMotion.fastDismissSpring())
-        } else {
-            panel.animateTo(target, PlayerMotion.panelSpring())
-        }
-    }
+    LaunchedEffect(mode) { panel.animateTo(if (mode == PlayerMode.COVER) 0f else 1f, PlayerMotion.panelSpring()) }
     // Lyrics or the queue, kept while the cover grows back over them.
     var lastPanel by remember { mutableStateOf(if (mode == PlayerMode.COVER) PlayerMode.LYRICS else mode) }
     LaunchedEffect(mode) { if (mode != PlayerMode.COVER) lastPanel = mode }
@@ -725,20 +712,9 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                 }
             }
         }
-        PredictiveBackHandler(enabled = mode != PlayerMode.COVER && !controlsHidden && !fullLyrics) { backEvents ->
-            val start = panel.value
-            try {
-                backEvents.collect { event ->
-                    panel.snapTo((start * (1f - event.progress.coerceIn(0f, 1f) * 0.45f)).coerceIn(0f, 1f))
-                }
-                fastPanelReturn = true
-                mode = PlayerMode.COVER
-            } catch (_: CancellationException) {
-                withContext(NonCancellable) { panel.animateTo(1f, PlayerMotion.panelSpring()) }
-            }
-        }
+        BackHandler(enabled = mode != PlayerMode.COVER) { mode = PlayerMode.COVER }
         // Back first brings hidden controls back, then leaves the lyrics.
-        BackHandler(enabled = controlsHidden && !fullLyrics) { controlsHidden = false }
+        BackHandler(enabled = controlsHidden) { controlsHidden = false }
         if (nerd) NerdStats(id) { nerd = false }
         if (snoozing) org.ytm.app.core.SnoozeDialog(song.toTrack()) { snoozing = false }
         if (savingSession) SaveSessionDialog(model, song.toTrack()) { savingSession = false }
@@ -840,26 +816,9 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
         setSongs = model::sleepAfterSongs, extend = { model.sleepLonger(10) },
     )
     // The lyrics alone, over the cover's mesh, for reading along.
-    AnimatedVisibility(fullLyrics, enter = fadeIn(tween(Motion.STANDARD)), exit = fadeOut(tween(110))) {
-        val fullLyricsBack = remember { Animatable(0f) }
-        PredictiveBackHandler { backEvents ->
-            try {
-                backEvents.collect { event -> fullLyricsBack.snapTo(event.progress.coerceIn(0f, 1f)) }
-                fullLyrics = false
-            } catch (_: CancellationException) {
-                withContext(NonCancellable) { fullLyricsBack.animateTo(0f, Motion.defaultSpatial(glass.motion)) }
-            }
-        }
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                val p = fullLyricsBack.value
-                val s = 1f - p * 0.06f
-                scaleX = s
-                scaleY = s
-                translationY = p * 28.dp.toPx()
-                alpha = 1f - p * 0.35f
-            },
-        ) {
+    AnimatedVisibility(fullLyrics, enter = fadeIn(tween(Motion.STANDARD)), exit = fadeOut(tween(Motion.QUICK))) {
+        BackHandler { fullLyrics = false }
+        Box(Modifier.fillMaxSize()) {
             MeshBackdrop(LocalNowPlayingColors.current, song.mediaId)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = Dimens.gutter)) {

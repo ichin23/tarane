@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -208,18 +209,17 @@ internal fun SongSwipeRow(like: (() -> Unit)?, remove: (() -> Unit)?, content: @
     val leftAction = rememberUpdatedState(if (ltr) remove else like)
     val offset = remember { Animatable(0f) }
     var widthPx by remember { mutableFloatStateOf(1f) }
-    val x = offset.value
+    val active by remember { derivedStateOf { offset.value != 0f } }
+    val fromStart by remember { derivedStateOf { offset.value > 0f } }
 
     Box(Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }) {
 
-        if (x != 0f) {
-            val fromStart = x > 0f
+        if (active) {
             val liking = fromStart == ltr
             val color = if (liking) glass.glow else MaterialTheme.colorScheme.error
-            val exposeStart = fromStart == ltr
             Box(
                 Modifier.matchParentSize().background(color.copy(alpha = 0.22f)).padding(horizontal = 20.dp),
-                contentAlignment = if (exposeStart) Alignment.CenterStart else Alignment.CenterEnd,
+                contentAlignment = if (liking) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
                 Icon(
                     if (liking) Icons.Filled.Favorite else Icons.Filled.RemoveCircleOutline,
@@ -232,7 +232,7 @@ internal fun SongSwipeRow(like: (() -> Unit)?, remove: (() -> Unit)?, content: @
         Box(
             Modifier.fillMaxWidth()
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
-                .then(if (x == 0f) Modifier else Modifier.background(glass.page))
+                .then(if (active) Modifier.background(glass.page) else Modifier)
                 .edgeSafeHorizontalDrag(
                     key = Pair(rightAction.value != null, leftAction.value != null),
                     onDragEnd = {

@@ -221,8 +221,9 @@ fun GlassChip(
     onClick: () -> Unit,
 ) {
     val glass = LocalGlass.current
-    val fill by animateColorAsState(if (selected) glass.ink else glass.fill, Motion.fastEffects(), label = "chip")
-    val ink by animateColorAsState(if (selected) glass.page else glass.ink, Motion.fastEffects(), label = "chipText")
+    val fill = animateColorAsState(if (selected) glass.ink else glass.fill, Motion.fastEffects(), label = "chip")
+    val ink = animateColorAsState(if (selected) glass.page else glass.ink, Motion.fastEffects(), label = "chipText")
+    val borderColor = if (selected) Color.Transparent else glass.hairlineStrong
     Box(
         modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -236,12 +237,24 @@ fun GlassChip(
                 .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
                 .height(36.dp)
                 .clip(CircleShape)
-                .background(fill)
-                .border(1.dp, if (selected) Color.Transparent else glass.hairlineStrong, CircleShape)
+                .drawBehind {
+                    val radius = CornerRadius(size.height / 2f)
+                    drawRoundRect(fill.value, cornerRadius = radius)
+                    if (borderColor.alpha > 0f) {
+                        val stroke = 1.dp.toPx()
+                        drawRoundRect(
+                            borderColor,
+                            topLeft = Offset(stroke / 2f, stroke / 2f),
+                            size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                            cornerRadius = radius,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
+                        )
+                    }
+                }
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = ink.value, maxLines = 1)
         }
     }
 }
@@ -426,15 +439,34 @@ fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)?
 @Composable
 fun EqualizerBars(playing: Boolean, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
     val motion = LocalGlass.current.motion && playing
-    val transition = rememberInfiniteTransition(label = "eq")
-    val heights = listOf(0.9f to 420, 0.6f to 300, 0.8f to 520).map { (peak, period) ->
-        if (motion) transition.animateFloat(0.25f, peak, infiniteRepeatable(tween(period), RepeatMode.Reverse), label = "bar").value
-        else peak * 0.6f
-    }
-    Row(modifier.size(18.dp).semantics { contentDescription = "Playing" }, horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom) {
-        heights.forEach { h ->
-            Box(Modifier.weight(1f).fillMaxHeight(h).clip(androidx.compose.foundation.shape.RoundedCornerShape(1.dp)).background(color))
-        }
-    }
+    val bars = if (motion) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        listOf(
+            transition.animateFloat(0.25f, 0.9f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "bar0"),
+            transition.animateFloat(0.25f, 0.6f, infiniteRepeatable(tween(300), RepeatMode.Reverse), label = "bar1"),
+            transition.animateFloat(0.25f, 0.8f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "bar2"),
+        )
+    } else null
+    Spacer(
+        modifier
+            .size(18.dp)
+            .semantics { contentDescription = "Playing" }
+            .drawBehind {
+                val gap = 2.dp.toPx()
+                val barWidth = ((size.width - gap * 2f) / 3f).coerceAtLeast(1f)
+                val radius = CornerRadius(1.dp.toPx())
+                fun drawBar(index: Int, fraction: Float) {
+                    val h = (size.height * fraction).coerceAtLeast(1f)
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(index * (barWidth + gap), size.height - h),
+                        size = androidx.compose.ui.geometry.Size(barWidth, h),
+                        cornerRadius = radius,
+                    )
+                }
+                drawBar(0, bars?.get(0)?.value ?: (0.9f * 0.6f))
+                drawBar(1, bars?.get(1)?.value ?: (0.6f * 0.6f))
+                drawBar(2, bars?.get(2)?.value ?: (0.8f * 0.6f))
+            },
+    )
 }

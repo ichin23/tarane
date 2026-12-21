@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -53,7 +54,7 @@ fun <T> Set<T>.toggleSelection(item: T): Set<T> = if (item in this) this - item 
 /**
  * Single contextual top bar for multi-selected tracks: replaces [DetailTopBar] while selection is
  * active, hides the floating bottom tab bar via [LocalSelectionChrome], and offers bulk actions
- * (Play next, Add to queue, Add to playlist, Download, plus optional Remove / Delete downloads).
+ * (Play next, Add to queue, Like, Add to playlist, Download, plus optional Remove / Delete downloads).
  */
 @Composable
 fun TrackSelectionTopBar(
@@ -131,6 +132,12 @@ fun TrackSelectionTopBar(
             item(key = "add-queue") {
                 SelectionActionPill(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue", enabled = !busy) {
                     actions.enqueueMany(tracks, next = false)
+                    clear()
+                }
+            }
+            item(key = "like") {
+                SelectionActionPill(Icons.Filled.FavoriteBorder, "Like", enabled = !busy) {
+                    actions.likeSongs(tracks)
                     clear()
                 }
             }

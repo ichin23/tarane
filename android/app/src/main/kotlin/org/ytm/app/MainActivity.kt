@@ -22,15 +22,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
-import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,11 +53,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import org.ytm.app.core.glassSurface
 import org.ytm.app.core.pressable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.AccessibilityManager
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
@@ -104,16 +103,13 @@ import org.ytm.app.core.LocalHoldToLikeMillis
 import org.ytm.app.core.LocalTapToToggle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -128,9 +124,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -398,17 +393,12 @@ private fun App(
     }
 
     val snackbars = remember { SnackbarHostState() }
+    val accessibility = LocalAccessibilityManager.current
     val jamOpen = jamSheet != null
-    LaunchedEffect(model, feedback, snackbars, jamOpen) {
+    LaunchedEffect(model, feedback, snackbars, jamOpen, accessibility) {
         if (jamOpen) return@LaunchedEffect
         merge(model.messages.map { FeedbackMessage(it) }, feedback.messages).collectLatest { msg ->
-            snackbars.currentSnackbarData?.dismiss()
-            val result = snackbars.showSnackbar(
-                message = msg.text,
-                actionLabel = msg.actionLabel,
-                duration = SnackbarDuration.Short,
-            )
-            if (result == SnackbarResult.ActionPerformed) msg.onAction?.invoke()
+            snackbars.showFeedback(msg, accessibility)
         }
     }
 
@@ -516,69 +506,24 @@ private fun App(
                 // Screens that scroll edge to edge pad their own lists; the rest sit inside the chrome.
                 @Composable fun Inset(content: @Composable () -> Unit) =
                     Box(Modifier.fillMaxSize().padding(LocalChromePadding.current)) { content() }
-                // Detail routes track Predictive Back immediately and pop crisply on commit.
-                @Composable fun DetailPage(content: @Composable () -> Unit) {
-                    val glass = LocalGlass.current
-                    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-                    var popping by remember { mutableStateOf(false) }
-                    val preview = remember { Animatable(0f) }
-                    var swipeEdge by remember { mutableIntStateOf(0) }
-                    PredictiveBackHandler(enabled = !popping && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) { backEvents ->
-                        try {
-                            backEvents.collect { event ->
-                                swipeEdge = event.swipeEdge
-                                preview.snapTo(event.progress.coerceIn(0f, 1f))
-                            }
-                            popping = true
-                            nav.popBackStack()
-                        } catch (_: CancellationException) {
-                            withContext(NonCancellable) { preview.animateTo(0f, Motion.defaultSpatial(glass.motion)) }
-                        }
-                    }
-                    val backClipShape = remember { RoundedCornerShape(22.dp) }
-                    Box(
-                        Modifier.fillMaxSize().graphicsLayer {
-                            val p = preview.value
-                            if (p > 0.001f) {
-                                val scale = 1f - p * 0.06f
-                                scaleX = scale
-                                scaleY = scale
-                                val dir = if (swipeEdge == 0) 1f else -1f
-                                translationX = dir * p * 28.dp.toPx()
-                                alpha = 1f - p * 0.2f
-                                clip = true
-                                shape = backClipShape
-                            }
-                        },
-                    ) {
-                        content()
-                    }
-                }
                 // Not drawn at all while the player covers it.
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (sheet.progress >= 1f) 0f else 1f }.hazeSource(haze)) {
-                    NavHost(
-                        nav,
-                        startDestination = Tab.HOME.route,
-                        enterTransition = { fadeIn(tween(180)) },
-                        exitTransition = { fadeOut(tween(150)) },
-                        popEnterTransition = { fadeIn(tween(140)) },
-                        popExitTransition = { fadeOut(tween(115)) },
-                    ) {
+                    NavHost(nav, startDestination = Tab.HOME.route) {
                         composable(Tab.DOWNLOADS.route) {
                             DownloadsScreen(music, downloads, model, openSmart = { nav.navigate("smart-offline") },
                                 openOnPhone = { nav.navigate("on-phone") }, openOffline = { nav.navigate("offline-playlist") })
                         }
-                        composable("offline-playlist") { DetailPage { OfflinePlaylistScreen(music, downloads, model) { nav.popBackStack() } } }
+                        composable("offline-playlist") { OfflinePlaylistScreen(music, downloads, model) { nav.popBackStack() } }
                         composable("session/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
-                            DetailPage { SavedSessionScreen(music, model, requireNotNull(entry.arguments?.getString("id"))) { nav.popBackStack() } }
+                            SavedSessionScreen(music, model, requireNotNull(entry.arguments?.getString("id"))) { nav.popBackStack() }
                         }
-                        composable("on-phone") { DetailPage { OnPhoneScreen(music, model) { nav.popBackStack() } } }
-                        composable("smart-offline") { DetailPage { SmartOfflineScreen(music, model) { nav.popBackStack() } } }
-                        composable("replay") { DetailPage { ReplayScreen(music, model) { nav.popBackStack() } } }
+                        composable("on-phone") { OnPhoneScreen(music, model) { nav.popBackStack() } }
+                        composable("smart-offline") { SmartOfflineScreen(music, model) { nav.popBackStack() } }
+                        composable("replay") { ReplayScreen(music, model) { nav.popBackStack() } }
                         composable("history") {
-                            DetailPage { HistoryScreen(music, model, openAccountHistory = { nav.navigate("tracks/${TrackList.HISTORY.name}") }) { nav.popBackStack() } }
+                            HistoryScreen(music, model, openAccountHistory = { nav.navigate("tracks/${TrackList.HISTORY.name}") }) { nav.popBackStack() }
                         }
-                        composable("jam-stats") { DetailPage { JamStatsScreen(music, model) { nav.popBackStack() } } }
+                        composable("jam-stats") { JamStatsScreen(music, model) { nav.popBackStack() } }
                         composable(Tab.HOME.route) {
                             HomeScreen(music, ::target, openOfflineMix = { nav.navigate("on-phone") },
                                 openHistory = { nav.navigate("history") },
@@ -612,46 +557,42 @@ private fun App(
                         }
                         composable("ai-search") {
                             if (preferences?.aiSearch == true) {
-                                DetailPage {
-                                    AiChatScreen(music, model, settings = { nav.navigate("settings") },
-                                        openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") },
-                                        initialMode = AiChatMode.SEARCH, close = { nav.popBackStack() })
-                                }
+                                AiChatScreen(music, model, settings = { nav.navigate("settings") },
+                                    openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") },
+                                    initialMode = AiChatMode.SEARCH, close = { nav.popBackStack() })
                             }
                         }
                         composable("sing-search") {
-                            if (preferences?.aiSing == true) DetailPage { SingSearchScreen(music, model, close = { nav.popBackStack() }) }
+                            if (preferences?.aiSing == true) SingSearchScreen(music, model, close = { nav.popBackStack() })
                         }
                         composable("about-song") {
                             if (preferences?.aiAbout == true) {
-                                aboutSong?.let { DetailPage { AboutSongScreen(music, it, close = { nav.popBackStack() }) } }
+                                aboutSong?.let { AboutSongScreen(music, it, close = { nav.popBackStack() }) }
                             }
                         }
                         composable("ask") {
                             if (preferences?.aiHelp == true) {
-                                DetailPage {
-                                    AiChatScreen(music, model, settings = { nav.navigate("settings") },
-                                        openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") },
-                                        initialMode = AiChatMode.HELP, close = { nav.popBackStack() })
-                                }
+                                AiChatScreen(music, model, settings = { nav.navigate("settings") },
+                                    openHelp = ::openHelpDestination, openSing = { nav.navigate("sing-search") },
+                                    initialMode = AiChatMode.HELP, close = { nav.popBackStack() })
                             }
                         }
                         composable("tracks/{list}", arguments = listOf(navArgument("list") { type = NavType.StringType })) { entry ->
                             val list = TrackList.valueOf(requireNotNull(entry.arguments?.getString("list")))
-                            DetailPage { TrackListScreen(music, list) { nav.popBackStack() } }
+                            TrackListScreen(music, list) { nav.popBackStack() }
                         }
-                        composable("browse/charts") { DetailPage { BrowseScreen(music, BrowseDestination.Charts, ::target) { nav.popBackStack() } } }
+                        composable("browse/charts") { BrowseScreen(music, BrowseDestination.Charts, ::target) { nav.popBackStack() } }
                         composable("browse/curated/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
-                            DetailPage { BrowseScreen(music, BrowseDestination.Curated(requireNotNull(entry.arguments?.getString("id"))), ::target) { nav.popBackStack() } }
+                            BrowseScreen(music, BrowseDestination.Curated(requireNotNull(entry.arguments?.getString("id"))), ::target) { nav.popBackStack() }
                         }
-                        composable("browse/new") { DetailPage { BrowseScreen(music, BrowseDestination.NewReleases, ::target) { nav.popBackStack() } } }
+                        composable("browse/new") { BrowseScreen(music, BrowseDestination.NewReleases, ::target) { nav.popBackStack() } }
                         composable(
                             "browse/mood/{params}/{title}",
                             arguments = listOf(navArgument("params") { type = NavType.StringType }, navArgument("title") { type = NavType.StringType }),
                         ) { entry ->
                             val params = requireNotNull(entry.arguments?.getString("params"))
                             val title = entry.arguments?.getString("title").orEmpty()
-                            DetailPage { BrowseScreen(music, BrowseDestination.Category(params, title), ::target) { nav.popBackStack() } }
+                            BrowseScreen(music, BrowseDestination.Category(params, title), ::target) { nav.popBackStack() }
                         }
                         composable(Tab.LIBRARY.route) {
                             LibraryScreen(music, ::target, { nav.navigate("replay") }, { nav.navigate("spotify-transfer") },
@@ -664,8 +605,8 @@ private fun App(
                                 }
                             }
                         }
-                        composable("spotify-transfer") { DetailPage { Inset { SpotifyTransferScreen(music) { nav.popBackStack() } } } }
-                        composable("settings") { DetailPage { Inset { SettingsScreen(music, { nav.popBackStack() }, openHelp = { nav.navigate("ask") }) } } }
+                        composable("spotify-transfer") { Inset { SpotifyTransferScreen(music) { nav.popBackStack() } } }
+                        composable("settings") { Inset { SettingsScreen(music, { nav.popBackStack() }, openHelp = { nav.navigate("ask") }) } }
                         composable(
                             route = "collection/{kind}/{id}",
                             arguments = listOf(
@@ -675,11 +616,9 @@ private fun App(
                         ) { detail ->
                             val kind = CollectionKind.valueOf(requireNotNull(detail.arguments?.getString("kind")))
                             val id = requireNotNull(detail.arguments?.getString("id"))
-                            DetailPage {
-                                CollectionScreen(music, kind, id, ::target,
-                                    addSimilar = (model::addSimilarToPlaylist).takeIf { preferences?.aiSteer == true && online },
-                                ) { nav.popBackStack() }
-                            }
+                            CollectionScreen(music, kind, id, ::target,
+                                addSimilar = (model::addSimilarToPlaylist).takeIf { preferences?.aiSteer == true && online },
+                            ) { nav.popBackStack() }
                         }
                     }
                 }
@@ -736,23 +675,7 @@ private fun App(
                     }
                   }
                 // Before the player's own handlers, so lyrics and the queue go back to the cover first.
-                PredictiveBackHandler(enabled = sheet.open) { backEvents ->
-                    val startProgress = sheet.progress
-                    val startedAt = android.os.SystemClock.uptimeMillis()
-                    var lastProgress = 0f
-                    try {
-                        backEvents.collect { event ->
-                            lastProgress = event.progress.coerceIn(0f, 1f)
-                            sheet.previewBack(startProgress, lastProgress)
-                        }
-                        val elapsedSec = ((android.os.SystemClock.uptimeMillis() - startedAt).coerceAtLeast(16L)) / 1000f
-                        val speed = if (lastProgress <= 0.12f || elapsedSec < 0.24f) 3.0f
-                        else (lastProgress / elapsedSec).coerceIn(1.5f, 4.0f)
-                        sheet.closeFromBack(speed)
-                    } catch (_: CancellationException) {
-                        sheet.open()
-                    }
-                }
+                BackHandler(sheet.open) { sheet.close() }
                 if (sheetShown) Box(
                     Modifier.fillMaxSize()
                         .graphicsLayer {
@@ -790,4 +713,50 @@ private fun App(
             }
         }
     }
+}
+
+internal const val ACTIONLESS_SNACKBAR_DURATION_MS = 2_000L
+
+/**
+ * Auto-dismiss timeout for actionless confirmations (e.g. "Added to queue"); returns null when an
+ * action like "Undo" is present so Material 3's [SnackbarDuration.Short] (4 s) applies instead.
+ */
+internal fun snackbarAutoDismissMillis(
+    msg: FeedbackMessage,
+    accessibility: AccessibilityManager? = null,
+): Long? {
+    if (msg.actionLabel != null) return null
+    val recommended = accessibility?.calculateRecommendedTimeoutMillis(
+        originalTimeoutMillis = ACTIONLESS_SNACKBAR_DURATION_MS,
+        containsIcons = false,
+        containsText = true,
+        containsControls = false,
+    ) ?: ACTIONLESS_SNACKBAR_DURATION_MS
+    return recommended.takeIf { it < Long.MAX_VALUE }
+}
+
+internal suspend fun SnackbarHostState.showFeedback(
+    msg: FeedbackMessage,
+    accessibility: AccessibilityManager? = null,
+) {
+    currentSnackbarData?.dismiss()
+    val autoDismissMs = snackbarAutoDismissMillis(msg, accessibility)
+    val result = coroutineScope {
+        val autoDismiss = autoDismissMs?.let { timeoutMs ->
+            launch {
+                delay(timeoutMs)
+                currentSnackbarData?.dismiss()
+            }
+        }
+        try {
+            showSnackbar(
+                message = msg.text,
+                actionLabel = msg.actionLabel,
+                duration = SnackbarDuration.Short,
+            )
+        } finally {
+            autoDismiss?.cancel()
+        }
+    }
+    if (result == SnackbarResult.ActionPerformed) msg.onAction?.invoke()
 }

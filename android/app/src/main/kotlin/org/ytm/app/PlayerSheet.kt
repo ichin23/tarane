@@ -79,31 +79,6 @@ internal class PlayerSheet(private val scope: CoroutineScope) {
     fun open() = settleTo(true, 0f)
     fun close() = settleTo(false, 0f)
 
-    /** Closes smoothly after a committed Predictive Back gesture with critically-damped deceleration. */
-    fun closeFromBack(speed: Float = 2.0f) {
-        open = false
-        settling?.cancel()
-        settling = scope.launch {
-            animate(
-                initialValue = progress,
-                targetValue = 0f,
-                initialVelocity = -speed.coerceIn(1.2f, 4.0f),
-                animationSpec = PlayerMotion.fastDismissSpring(),
-            ) { value, _ ->
-                progress = value.coerceIn(0f, 1f)
-            }
-            progress = 0f
-        }
-    }
-
-    /** Peels the sheet down continuously during an Android Predictive Back swipe (0..1), relative to [startProgress]. */
-    fun previewBack(startProgress: Float, backProgress: Float) {
-        settling?.cancel()
-        settling = null
-        val eased = backProgress.coerceIn(0f, 1f)
-        progress = (startProgress * (1f - eased * 0.35f)).coerceIn(0f, 1f)
-    }
-
     /** Moves the sheet with a finger moving [deltaY] px (down is positive). */
     fun dragBy(deltaY: Float) {
         settling?.cancel()

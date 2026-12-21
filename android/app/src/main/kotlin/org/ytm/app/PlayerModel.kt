@@ -740,6 +740,43 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         }
     }
 
+    override fun likeSongs(tracks: List<Track>) {
+        val unique = tracks.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        if (unique.size == 1) {
+            likeSong(unique.first())
+            return
+        }
+        val ids = unique.map { it.id }.filter { likingSongs.add(it) }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            var likedNow = 0
+            var queuedOffline = 0
+            var failed = 0
+            var firstError: String? = null
+            try {
+                for (index in ids.indices) {
+                    try {
+                        if (like(ids[index], true)) likedNow++ else queuedOffline++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (firstError == null) firstError = error.readableMessage()
+                        if (isFatalBulkLikeError(error)) {
+                            failed += ids.size - index
+                            break
+                        }
+                        failed++
+                    }
+                }
+                if (likedNow > 0) music.playlistsChanged()
+                messages.emit(bulkLikeMessage(likedNow, queuedOffline, failed, firstError))
+            } finally {
+                ids.forEach(likingSongs::remove)
+            }
+        }
+    }
+
     /** Likes or unlikes the song; offline it's kept and sent later. True when it went now. */
     suspend fun like(id: String, value: Boolean): Boolean =
         music.edits.sendOrKeep(org.ytm.app.core.PendingEdit(kind = if (value) org.ytm.app.core.EditKind.LIKE else org.ytm.app.core.EditKind.UNLIKE, videoId = id)) {
@@ -767,3 +804,28 @@ internal fun <T : Any> offlineQueue(songs: List<T>, index: Int, playable: Set<St
 }
 
 internal fun offlineQueue(songs: List<Track>, index: Int, playable: Set<String>?) = offlineQueue(songs, index, playable) { it.id }
+
+internal fun isFatalBulkLikeError(error: Throwable): Boolean =
+    error is uniffi.ytm_ffi.YtmException.SignInRequired ||
+        error is uniffi.ytm_ffi.YtmException.AccountChanged ||
+        error is uniffi.ytm_ffi.YtmException.RateLimited
+
+internal fun bulkLikeMessage(likedNow: Int, queuedOffline: Int, failed: Int, firstError: String? = null): String {
+    val total = likedNow + queuedOffline + failed
+    return when {
+        failed == 0 && queuedOffline == 0 ->
+            if (likedNow == 1) "Added to Liked songs" else "Added $likedNow songs to Liked songs"
+        failed == 0 && likedNow == 0 ->
+            if (queuedOffline == 1) "Will like when back online" else "Will like $queuedOffline songs when back online"
+        failed == 0 ->
+            "Liked $likedNow · $queuedOffline will sync when back online"
+        likedNow == 0 && queuedOffline == 0 ->
+            firstError ?: "Couldn't like these songs."
+        queuedOffline == 0 ->
+            "Liked $likedNow of $total songs."
+        likedNow == 0 ->
+            "Will like $queuedOffline of $total songs when back online."
+        else ->
+            "Liked $likedNow, queued $queuedOffline · $failed failed."
+    }
+}

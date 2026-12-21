@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
@@ -30,13 +29,14 @@ import org.ytm.app.core.YtmApplication
 import uniffi.ytm_ffi.SongRating
 import kotlin.math.max
 
-/** Responsive layout buckets for the Now Playing widget across 2x1, 4x1, and 3x2/4x2+ spans. */
-internal enum class WidgetBucket { COMPACT, BAR, EXPANDED }
+/** Responsive layout buckets for the Now Playing widget across 2x1, 4x1, 3x2/4x2, and vertical 2x3/3x3+ spans. */
+internal enum class WidgetBucket { COMPACT, BAR, EXPANDED, VERTICAL }
 
 /**
  * Responsive Material 3 Expressive home-screen widget:
- * - Adapts between compact pill (2x1/3x1), bar (4x1+), and expanded card (3x2/4x2+) via Android 12+
- *   [SizeF] responsive RemoteViews (and [onAppWidgetOptionsChanged] on API 26–30).
+ * - Adapts between compact pill (2x1/3x1), bar (4x1+), expanded card (3x2/4x2), and vertical/tall
+ *   poster card (2x3, 2x4, 3x3, 4x3+) via Android 12+ [SizeF] responsive RemoteViews (and
+ *   [onAppWidgetOptionsChanged] on API 26–30).
  * - Uses Material You dynamic colors when idle and live [ArtAccent] cover tinting while playing.
  * - Shares a single downsampled [Bitmap] across all responsive layouts to stay well below
  *   Android 17's widget bitmap memory cap (`6 * width * height`).
@@ -67,10 +67,24 @@ class NowPlayingWidget : AppWidgetProvider() {
     )
 
     internal companion object {
-        private const val COVER_PX = 192
+        private const val COVER_PX = 384
         internal const val BAR_MIN_WIDTH_DP = 300
         internal const val EXPANDED_MIN_WIDTH_DP = 200
-        internal const val EXPANDED_MIN_HEIGHT_DP = 152
+        internal const val EXPANDED_MIN_HEIGHT_DP = 112
+        internal const val VERTICAL_MIN_HEIGHT_DP = 180
+
+        // Anchor points for Android 12+ RemoteViews(Map<SizeF, RemoteViews>) so wide 4x2/5x2 cards
+        // stay EXPANDED while portrait/square-tall cards (2x3, 2x4, 3x3, 4x3+) pick VERTICAL.
+        internal val RESPONSIVE_SIZE_BUCKETS = listOf(
+            Triple(140f, 56f, WidgetBucket.COMPACT),
+            Triple(BAR_MIN_WIDTH_DP.toFloat(), 56f, WidgetBucket.BAR),
+            Triple(EXPANDED_MIN_WIDTH_DP.toFloat(), EXPANDED_MIN_HEIGHT_DP.toFloat(), WidgetBucket.EXPANDED),
+            Triple(BAR_MIN_WIDTH_DP.toFloat(), EXPANDED_MIN_HEIGHT_DP.toFloat(), WidgetBucket.EXPANDED),
+            Triple(360f, 160f, WidgetBucket.EXPANDED),
+            Triple(140f, VERTICAL_MIN_HEIGHT_DP.toFloat(), WidgetBucket.VERTICAL),
+            Triple(220f, 220f, WidgetBucket.VERTICAL),
+            Triple(BAR_MIN_WIDTH_DP.toFloat(), 260f, WidgetBucket.VERTICAL),
+        )
 
         @Volatile private var last: NowPlaying? = null
         private var coverUrl: String? = null
@@ -83,6 +97,8 @@ class NowPlayingWidget : AppWidgetProvider() {
         private var ratingGeneration: Long = 0L
 
         internal fun selectBucket(widthDp: Int, heightDp: Int): WidgetBucket = when {
+            heightDp >= VERTICAL_MIN_HEIGHT_DP &&
+                (widthDp < EXPANDED_MIN_WIDTH_DP || heightDp * 100 >= widthDp * 85) -> WidgetBucket.VERTICAL
             heightDp >= EXPANDED_MIN_HEIGHT_DP && widthDp >= EXPANDED_MIN_WIDTH_DP -> WidgetBucket.EXPANDED
             widthDp >= BAR_MIN_WIDTH_DP -> WidgetBucket.BAR
             else -> WidgetBucket.COMPACT
@@ -140,8 +156,10 @@ class NowPlayingWidget : AppWidgetProvider() {
             }
             val videoId = item.mediaId.substringBefore('/')
             val metadata = player.mediaMetadata
-            val title = metadata.title?.toString() ?: item.mediaMetadata.title?.toString().orEmpty()
-            val artist = (metadata.artist ?: item.mediaMetadata.artist)?.toString()
+            val title = metadata.title?.toString()?.takeIf { it.isNotBlank() }
+                ?: item.mediaMetadata.title?.toString().orEmpty()
+            val artist = metadata.artist?.toString()?.takeIf { it.isNotBlank() }
+                ?: item.mediaMetadata.artist?.toString()?.takeIf { it.isNotBlank() }
             val url = (metadata.artworkUri ?: item.mediaMetadata.artworkUri)?.toString()
             val music = (context.applicationContext as? YtmApplication)?.music
             val useCoverColors = music?.settings?.current?.coverColors != false
@@ -185,7 +203,7 @@ class NowPlayingWidget : AppWidgetProvider() {
 
             val ratingGen = ratingGeneration
             coroutineScope {
-                if (shouldFetchRating && music != null) {
+                if (shouldFetchRating) {
                     launch {
                         val remoteLiked = withContext(Dispatchers.IO) {
                             runCatching { music.client().songRating(videoId) == SongRating.LIKE }.getOrNull()
@@ -254,14 +272,12 @@ class NowPlayingWidget : AppWidgetProvider() {
 
         private fun updateWidgets(context: Context, manager: AppWidgetManager, ids: IntArray, now: NowPlaying?) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                // Decode once in show(), share the single Bitmap reference across all responsive SizeF buckets.
+                // Decode once in show(), build each bucket once, and share the single Bitmap reference across all SizeF entries.
+                val layouts = WidgetBucket.entries.associateWith { buildLayout(context, now, it) }
                 val responsive = RemoteViews(
-                    mapOf(
-                        SizeF(140f, 56f) to buildLayout(context, now, WidgetBucket.COMPACT),
-                        SizeF(BAR_MIN_WIDTH_DP.toFloat(), 56f) to buildLayout(context, now, WidgetBucket.BAR),
-                        SizeF(EXPANDED_MIN_WIDTH_DP.toFloat(), EXPANDED_MIN_HEIGHT_DP.toFloat()) to
-                            buildLayout(context, now, WidgetBucket.EXPANDED),
-                    ),
+                    RESPONSIVE_SIZE_BUCKETS.associate { (w, h, bucket) ->
+                        SizeF(w, h) to layouts.getValue(bucket)
+                    },
                 )
                 manager.updateAppWidget(ids, responsive)
             } else {
@@ -282,7 +298,7 @@ class NowPlayingWidget : AppWidgetProvider() {
                 side /= 2
             }
             val request = ImageRequest.Builder(context)
-                .data(Covers.sized(url, Covers.SMALL))
+                .data(Covers.sized(url, Covers.LARGE))
                 .size(side)
                 .allowHardware(false)
                 .bitmapConfig(Bitmap.Config.RGB_565)
@@ -293,12 +309,12 @@ class NowPlayingWidget : AppWidgetProvider() {
             return bitmap to accent
         }
 
-        private fun contrastingInk(argb: Int): Int {
-            val r = Color.red(argb) / 255f
-            val g = Color.green(argb) / 255f
-            val b = Color.blue(argb) / 255f
-            val lum = 0.2126f * r + 0.7152f * g + 0.722f * b
-            return if (lum > 0.45f) 0xFF120A0A.toInt() else Color.WHITE
+        internal fun contrastingInk(argb: Int): Int {
+            val r = ((argb ushr 16) and 0xFF) / 255f
+            val g = ((argb ushr 8) and 0xFF) / 255f
+            val b = (argb and 0xFF) / 255f
+            val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            return if (lum > 0.45f) 0xFF120A0A.toInt() else 0xFFFFFFFF.toInt()
         }
 
         private fun buildLayout(context: Context, now: NowPlaying?, bucket: WidgetBucket): RemoteViews {
@@ -306,6 +322,12 @@ class NowPlayingWidget : AppWidgetProvider() {
                 WidgetBucket.COMPACT -> R.layout.widget_now_playing_compact
                 WidgetBucket.BAR -> R.layout.widget_now_playing
                 WidgetBucket.EXPANDED -> R.layout.widget_now_playing_expanded
+                WidgetBucket.VERTICAL -> R.layout.widget_now_playing_vertical
+            }
+            val placeholder = if (bucket == WidgetBucket.VERTICAL) {
+                R.drawable.widget_cover_placeholder_vertical
+            } else {
+                R.drawable.widget_cover_placeholder
             }
             val views = RemoteViews(context.packageName, layoutId)
             val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
@@ -316,9 +338,9 @@ class NowPlayingWidget : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_title, context.getString(R.string.widget_nothing_playing))
                 views.setTextViewText(R.id.widget_artist, context.getString(R.string.widget_tap_to_open))
                 views.setViewVisibility(R.id.widget_artist, View.VISIBLE)
-                views.setImageViewResource(R.id.widget_cover, R.drawable.widget_cover_placeholder)
+                views.setImageViewResource(R.id.widget_cover, placeholder)
                 views.setViewVisibility(R.id.widget_controls, View.GONE)
-                if (bucket == WidgetBucket.EXPANDED) {
+                if (bucket == WidgetBucket.EXPANDED || bucket == WidgetBucket.VERTICAL) {
                     views.setViewVisibility(R.id.widget_like, View.GONE)
                 }
                 return views
@@ -327,7 +349,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_artist, now.artist.orEmpty())
             views.setViewVisibility(R.id.widget_artist, if (now.artist.isNullOrEmpty()) View.GONE else View.VISIBLE)
             if (now.cover != null) views.setImageViewBitmap(R.id.widget_cover, now.cover)
-            else views.setImageViewResource(R.id.widget_cover, R.drawable.widget_cover_placeholder)
+            else views.setImageViewResource(R.id.widget_cover, placeholder)
 
             views.setViewVisibility(R.id.widget_controls, View.VISIBLE)
             // Morph Play/Pause container between full pill (paused) and expressive squircle (playing).
@@ -354,7 +376,7 @@ class NowPlayingWidget : AppWidgetProvider() {
             if (bucket != WidgetBucket.COMPACT) {
                 views.setOnClickPendingIntent(R.id.widget_previous, broadcastAction(context, 903, WidgetActionReceiver.ACTION_PREVIOUS))
                 views.setOnClickPendingIntent(R.id.widget_next, broadcastAction(context, 904, WidgetActionReceiver.ACTION_NEXT))
-                if (bucket == WidgetBucket.EXPANDED) {
+                if (bucket == WidgetBucket.EXPANDED || bucket == WidgetBucket.VERTICAL) {
                     views.setViewVisibility(R.id.widget_like, View.VISIBLE)
                 }
                 views.setImageViewResource(

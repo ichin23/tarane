@@ -1,12 +1,6 @@
 package org.ytm.app
 
-import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
-import org.ytm.app.core.Motion
+import androidx.activity.compose.BackHandler
 import org.ytm.app.core.aiMessage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -68,25 +62,8 @@ internal fun SongMeaningPanel(song: String, request: suspend () -> AiExplanation
     val glass = LocalGlass.current
     var attempt by remember { mutableStateOf(0) }
     val result = rememberExplanation(attempt, request)
-    val backProgress = remember { Animatable(0f) }
-    PredictiveBackHandler { backEvents ->
-        try {
-            backEvents.collect { event -> backProgress.snapTo(event.progress.coerceIn(0f, 1f)) }
-            close()
-        } catch (_: CancellationException) {
-            withContext(NonCancellable) { backProgress.animateTo(0f, Motion.defaultSpatial(glass.motion)) }
-        }
-    }
-    Column(
-        Modifier.fillMaxSize().padding(vertical = 8.dp).graphicsLayer {
-            val p = backProgress.value
-            val s = 1f - p * 0.05f
-            scaleX = s
-            scaleY = s
-            alpha = 1f - p * 0.35f
-        },
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    BackHandler(onBack = close)
+    Column(Modifier.fillMaxSize().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {

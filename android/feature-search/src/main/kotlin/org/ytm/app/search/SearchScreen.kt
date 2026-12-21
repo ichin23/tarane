@@ -1,13 +1,7 @@
 package org.ytm.app.search
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import org.ytm.app.core.Motion
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -306,18 +300,8 @@ fun SearchScreen(
             }
         }
     }
-    // Back from results previews returning to the search box; Back from the box puts Browse back.
-    val resultsBack = remember { Animatable(0f) }
-    LaunchedEffect(state.results == null) { if (state.results == null) resultsBack.snapTo(0f) }
-    PredictiveBackHandler(enabled = state.results != null) { backEvents ->
-        try {
-            backEvents.collect { event -> resultsBack.snapTo(event.progress.coerceIn(0f, 1f)) }
-            resultsBack.snapTo(0f)
-            model.backToQuery()
-        } catch (_: CancellationException) {
-            withContext(NonCancellable) { resultsBack.animateTo(0f, Motion.defaultSpatial(glass.motion)) }
-        }
-    }
+    // Back from results returns to the search box; Back from the box puts Browse back.
+    BackHandler(enabled = state.results != null) { model.backToQuery() }
     BackHandler(enabled = state.results == null && focused) { focusManager.clearFocus(); model.edit("") }
 
     val searching = focused || state.query.isNotBlank() || state.results != null
@@ -472,13 +456,7 @@ fun SearchScreen(
 
         LazyColumn(
             state = list,
-            modifier = Modifier.weight(1f).fillMaxWidth().graphicsLayer {
-                val p = resultsBack.value
-                if (p > 0f) {
-                    alpha = 1f - p * 0.45f
-                    translationX = p * 24.dp.toPx()
-                }
-            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = listPadding,
         ) {
             if (!online) {

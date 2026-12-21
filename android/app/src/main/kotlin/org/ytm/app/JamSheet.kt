@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -76,15 +77,10 @@ internal fun JamSheet(model: PlayerModel, invitation: String) {
     val glass = LocalGlass.current
     val feedback = LocalFeedback.current
     val sheetSnackbars = remember { SnackbarHostState() }
-    LaunchedEffect(model, feedback, sheetSnackbars) {
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(model, feedback, sheetSnackbars, accessibility) {
         merge(model.messages.map { FeedbackMessage(it) }, feedback.messages).collectLatest { msg ->
-            sheetSnackbars.currentSnackbarData?.dismiss()
-            val result = sheetSnackbars.showSnackbar(
-                message = msg.text,
-                actionLabel = msg.actionLabel,
-                duration = SnackbarDuration.Short,
-            )
-            if (result == SnackbarResult.ActionPerformed) msg.onAction?.invoke()
+            sheetSnackbars.showFeedback(msg, accessibility)
         }
     }
     ModalBottomSheet(
