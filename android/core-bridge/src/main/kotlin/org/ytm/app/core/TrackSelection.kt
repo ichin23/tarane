@@ -46,10 +46,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import uniffi.ytm_ffi.Track
 
 fun <T> Set<T>.toggleSelection(item: T): Set<T> = if (item in this) this - item else this + item
+
+/** Tracks eligible for bulk Like: empty when liking is disabled (e.g. inside Liked Music) or all are already liked. */
+fun tracksToLike(tracks: List<Track>, canLike: Boolean, knownLiked: Set<String>): List<Track> =
+    if (!canLike) emptyList() else tracks.filterNot { it.id in knownLiked }
 
 /**
  * Single contextual top bar for multi-selected tracks: replaces [DetailTopBar] while selection is
@@ -64,6 +69,7 @@ fun TrackSelectionTopBar(
     clear: () -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = LocalGlass.current.page,
+    canLike: Boolean = true,
     remove: (suspend () -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) return
@@ -81,6 +87,8 @@ fun TrackSelectionTopBar(
     var confirmedAction by remember { mutableStateOf<BulkTrackAction?>(null) }
     var busy by remember { mutableStateOf(false) }
 
+    val knownLiked by music.likedSongs.collectAsStateWithLifecycle()
+    val toLike = remember(tracks, canLike, knownLiked) { tracksToLike(tracks, canLike, knownLiked) }
     val toDownload = remember(tracks, downloads) { tracks.filterNot { it.id in downloads } }
 
     fun submit(action: suspend () -> String?) {
@@ -135,10 +143,12 @@ fun TrackSelectionTopBar(
                     clear()
                 }
             }
-            item(key = "like") {
-                SelectionActionPill(Icons.Filled.FavoriteBorder, "Like", enabled = !busy) {
-                    actions.likeSongs(tracks)
-                    clear()
+            if (toLike.isNotEmpty()) {
+                item(key = "like") {
+                    SelectionActionPill(Icons.Filled.FavoriteBorder, "Like", enabled = !busy) {
+                        actions.likeSongs(tracks)
+                        clear()
+                    }
                 }
             }
             item(key = "add-playlist") {

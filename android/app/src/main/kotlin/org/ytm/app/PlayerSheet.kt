@@ -242,7 +242,8 @@ internal fun SharedCover(song: MediaItem, layer: CoverLayer, sheet: PlayerSheet)
         Modifier
             .layout { measurable, constraints ->
                 // Now Playing's size once known, so the image is decoded at the size it's seen largest.
-                val side = layer.full?.width?.roundToInt() ?: (constraints.maxWidth * 0.86f).roundToInt()
+                val side = layer.full?.width?.roundToInt()?.takeIf { it > 0 }
+                    ?: (constraints.maxWidth * 0.86f).roundToInt().coerceAtLeast(1)
                 val placeable = measurable.measure(Constraints.fixed(side, side))
                 layout(side, side) { placeable.place(0, 0) }
             }
@@ -250,13 +251,17 @@ internal fun SharedCover(song: MediaItem, layer: CoverLayer, sheet: PlayerSheet)
                 val mini = layer.mini
                 val full = layer.full ?: mini
                 val header = layer.header ?: full
-                if (mini == null || full == null || header == null) {
+                if (mini == null || full == null || header == null || size.width <= 0f) {
                     alpha = 0f
                     return@graphicsLayer
                 }
                 val e = sheet.progress
                 val p = layer.panel().coerceIn(0f, 1f)
                 val rect = lerp(mini, lerp(full, header, p), e)
+                if (rect.width <= 0f) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
                 // How much the cover is in its big slot, for the effects only that slot has.
                 val big = e * (1f - p)
                 val swipe = layer.swipe() * big

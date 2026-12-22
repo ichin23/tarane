@@ -191,7 +191,26 @@ class MusicRepository internal constructor(private val application: Application)
         .map { it.podcasts to it.country }.distinctUntilChanged()) { account, content -> account to content }
 
     private val playlistRevisions = MutableStateFlow(0L)
-    val libraryRevision = combine(browseRevision, playlistRevisions) { browse, playlists -> browse to playlists }
+    private val likedRevisions = MutableStateFlow(0L)
+    /** Reload trigger for collections other than Liked Music (doesn't fire on song likes). */
+    val playlistRevision = combine(browseRevision, playlistRevisions) { browse, playlists -> browse to playlists }
+    /** Reload trigger for the Library tab and Liked Music itself. */
+    val libraryRevision = combine(browseRevision, playlistRevisions, likedRevisions) { browse, playlists, likes ->
+        Triple(browse, playlists, likes)
+    }
+
+    private val knownLikedSongs = MutableStateFlow<Set<String>>(emptySet())
+    /** Song IDs known to be liked for the active account in this session. */
+    val likedSongs = knownLikedSongs.asStateFlow()
+
+    fun markLiked(id: String, liked: Boolean) {
+        knownLikedSongs.update { current -> if (liked) current + id else current - id }
+    }
+
+    fun markLiked(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        knownLikedSongs.update { it + ids }
+    }
 
     internal val browser = AndroidWebChallenge(application, applicationScope, ::client)
 
@@ -231,6 +250,7 @@ class MusicRepository internal constructor(private val application: Application)
     }
 
     fun accountChanged() {
+        knownLikedSongs.value = emptySet()
         revisions.update { it + 1 }
         // Changes made offline were the last account's: they aren't sent to another one.
         applicationScope.launch { edits.clear() }
@@ -242,6 +262,9 @@ class MusicRepository internal constructor(private val application: Application)
     }
 
     fun playlistsChanged() { playlistRevisions.update { it + 1 } }
+
+    /** Notes that Liked Music changed without forcing unrelated playlist or album screens to reload. */
+    fun likedSongsChanged() { likedRevisions.update { it + 1 } }
 
     suspend fun playlistTracks(id: String): List<Track> {
         val revision = accountRevision.value
@@ -293,6 +316,13 @@ class MusicRepository internal constructor(private val application: Application)
         }
     }
 }
+
+/** The YouTube Music playlist ID for Liked Music. */
+const val LIKED_MUSIC_PLAYLIST_ID = "LM"
+
+/** Whether [playlistId] refers to Liked Music (with or without YouTube's `VL` prefix). */
+fun isLikedMusicPlaylist(playlistId: String): Boolean =
+    playlistId.removePrefix("VL") == LIKED_MUSIC_PLAYLIST_ID
 
 /** How a song is being streamed, as Stats for nerds shows it. */
 data class StreamDetails(

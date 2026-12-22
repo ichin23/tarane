@@ -270,14 +270,20 @@ class NowPlayingWidget : AppWidgetProvider() {
             if (ids.isNotEmpty()) updateWidgets(context, manager, ids, now)
         }
 
+        internal fun <K, V> buildResponsiveMap(
+            key: (Float, Float) -> K,
+            value: (WidgetBucket) -> V,
+        ): Map<K, V> = RESPONSIVE_SIZE_BUCKETS.associate { (w, h, bucket) ->
+            key(w, h) to value(bucket)
+        }
+
         private fun updateWidgets(context: Context, manager: AppWidgetManager, ids: IntArray, now: NowPlaying?) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                // Decode once in show(), build each bucket once, and share the single Bitmap reference across all SizeF entries.
-                val layouts = WidgetBucket.entries.associateWith { buildLayout(context, now, it) }
+                // RemoteViews(Map<SizeF, RemoteViews>) mutates each value's mIdealSize in place,
+                // so every SizeF anchor needs its own RemoteViews instance (the single decoded
+                // Bitmap reference is still deduplicated via RemoteViews' unified BitmapCache).
                 val responsive = RemoteViews(
-                    RESPONSIVE_SIZE_BUCKETS.associate { (w, h, bucket) ->
-                        SizeF(w, h) to layouts.getValue(bucket)
-                    },
+                    buildResponsiveMap(::SizeF) { bucket -> buildLayout(context, now, bucket) },
                 )
                 manager.updateAppWidget(ids, responsive)
             } else {

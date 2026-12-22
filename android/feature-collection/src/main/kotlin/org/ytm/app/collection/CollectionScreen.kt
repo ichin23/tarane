@@ -106,8 +106,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.ytm.app.core.isLikedMusicPlaylist
 import org.ytm.app.core.Artwork
 import org.ytm.app.core.CardShelf
 import org.ytm.app.core.LoadState
@@ -190,13 +192,21 @@ private class CollectionViewModel(
     private var moved = false
 
     private var skipOwnSaveRefresh = false
+    private val isLikedMusic = kind == CollectionKind.PLAYLIST && isLikedMusicPlaylist(id)
 
     init {
         viewModelScope.launch {
-            var previous: Pair<Pair<Long, Pair<Boolean, String?>>, Long>? = null
-            music.libraryRevision.collect { revision ->
+            var previous: Triple<Pair<Long, Pair<Boolean, String?>>, Long, Long>? = null
+            // Only Liked Music reloads when songs are liked/unliked; other collections observe playlistRevision.
+            val revisions = if (isLikedMusic) {
+                music.libraryRevision
+            } else {
+                music.playlistRevision.map { (browse, playlists) -> Triple(browse, playlists, 0L) }
+            }
+            revisions.collect { revision ->
                 val skip = skipOwnSaveRefresh && previous?.first == revision.first &&
-                    previous?.second?.plus(1) == revision.second
+                    previous?.second?.plus(1) == revision.second &&
+                    previous?.third == revision.third
                 skipOwnSaveRefresh = false
                 previous = revision
                 if (!skip) refresh()
@@ -237,7 +247,10 @@ private class CollectionViewModel(
                     }
                 }
             }
-            (content as? LoadState.Ready)?.value?.let { holdSorts(it.sorts) }
+            (content as? LoadState.Ready)?.value?.let { loaded ->
+                holdSorts(loaded.sorts)
+                if (isLikedMusic) music.markLiked(loaded.tracks.map { it.id })
+            }
             mutable.value = CollectionState(content = content, hasMore = cursor != null)
         }
     }
@@ -357,11 +370,13 @@ private class CollectionViewModel(
             when (val result = load { music.client().playlistMore(current) }) {
                 is LoadState.Ready -> {
                     replaceCursor(result.value.continuation)
+                    val moreTracks = result.value.entries.map { it.track }
+                    if (isLikedMusic) music.markLiked(moreTracks.map { it.id })
                     mutable.update { latest ->
                         val current = (latest.content as? LoadState.Ready)?.value ?: details
                         latest.copy(
                             content = LoadState.Ready(current.copy(
-                                tracks = current.tracks + result.value.entries.map { it.track },
+                                tracks = current.tracks + moreTracks,
                                 setIds = current.setIds + result.value.entries.map { it.setVideoId },
                             )),
                             hasMore = cursor != null,
@@ -631,14 +646,15 @@ fun CollectionScreen(
                             contentType = { "track" },
                         ) { index ->
                             val setId = loaded.setIds.getOrNull(index)
-                            val canSwipeRemove = kind == CollectionKind.PLAYLIST && loaded.editable && id != LIKED_MUSIC
+                            val isLikedMusic = kind == CollectionKind.PLAYLIST && isLikedMusicPlaylist(id)
+                            val canSwipeRemove = kind == CollectionKind.PLAYLIST && loaded.editable && !isLikedMusic
                             TrackRow(
                                 loaded.tracks, index,
                                 playlist = playlist,
                                 playlistKey = playlistKey,
                                 editablePlaylist = id.takeIf { kind == CollectionKind.PLAYLIST && loaded.editable },
                                 setId = setId,
-                                swipeToLike = kind == CollectionKind.PLAYLIST && id != LIKED_MUSIC,
+                                swipeToLike = kind == CollectionKind.PLAYLIST && !isLikedMusic,
                                 swipeToRemove = setId?.takeIf { canSwipeRemove }?.let { rowId ->
                                     { model.removeSong(loaded.tracks[index], rowId, feedback) }
                                 },
@@ -673,12 +689,14 @@ fun CollectionScreen(
         BackHandler(enabled = state.editing) { model.finishEditing() }
         BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
         if (selectedTracks.isNotEmpty()) {
+            val isLikedMusic = kind == CollectionKind.PLAYLIST && isLikedMusicPlaylist(id)
             TrackSelectionTopBar(
                 tracks = selectedTracks,
                 downloads = selectedDownloads,
                 music = music,
                 clear = { selected = emptySet() },
                 containerColor = page,
+                canLike = !isLikedMusic,
                 remove = remove,
             )
         } else {

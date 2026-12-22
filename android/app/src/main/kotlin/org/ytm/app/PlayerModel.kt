@@ -718,18 +718,60 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     }
 
     /** Whether the song is liked: a like made offline and not sent yet counts first. */
-    suspend fun liked(id: String) = music.edits.pendingLike(id) ?: (music.client().songRating(id) == SongRating.LIKE)
+    suspend fun liked(id: String): Boolean {
+        music.edits.pendingLike(id)?.let { pending ->
+            music.markLiked(id, pending)
+            return pending
+        }
+        val isLiked = music.client().songRating(id) == SongRating.LIKE
+        music.markLiked(id, isLiked)
+        return isLiked
+    }
 
     private val likingSongs = mutableSetOf<String>()
+
+    private suspend fun likeIfNeeded(id: String): LikeOutcome {
+        val pending = music.edits.pendingLike(id)
+        if (pending == true) {
+            music.markLiked(id, true)
+            return LikeOutcome.ALREADY_LIKED
+        }
+        if (pending == null) {
+            if (id in music.likedSongs.value) return LikeOutcome.ALREADY_LIKED
+            if (music.isOnline.value) {
+                val alreadyLiked = try {
+                    music.client().songRating(id) == SongRating.LIKE
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: uniffi.ytm_ffi.YtmException.Offline) {
+                    false
+                } catch (_: uniffi.ytm_ffi.YtmException.Timeout) {
+                    false
+                }
+                if (alreadyLiked) {
+                    music.markLiked(id, true)
+                    return LikeOutcome.ALREADY_LIKED
+                }
+            }
+        }
+        return if (like(id, true, notify = false)) LikeOutcome.LIKED_NOW else LikeOutcome.QUEUED_OFFLINE
+    }
 
     override fun likeSong(track: Track) {
         if (!likingSongs.add(track.id)) return
         viewModelScope.launch {
             try {
-                when (val result = load { like(track.id, true) }) {
+                when (val result = load { likeIfNeeded(track.id) }) {
                     is LoadState.Ready -> {
-                        if (result.value) music.playlistsChanged()
-                        messages.emit(if (result.value) "Added to Liked songs" else "Will like when back online")
+                        val outcome = result.value
+                        if (outcome == LikeOutcome.LIKED_NOW) music.likedSongsChanged()
+                        messages.emit(
+                            when (outcome) {
+                                LikeOutcome.LIKED_NOW -> "Added to Liked songs"
+                                LikeOutcome.QUEUED_OFFLINE -> "Will like when back online"
+                                LikeOutcome.ALREADY_LIKED -> "Already in Liked songs"
+                            },
+                        )
                     }
                     is LoadState.Failed -> messages.emit(result.message)
                     LoadState.Loading -> Unit
@@ -750,27 +792,18 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         val ids = unique.map { it.id }.filter { likingSongs.add(it) }
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            var likedNow = 0
-            var queuedOffline = 0
-            var failed = 0
-            var firstError: String? = null
             try {
-                for (index in ids.indices) {
-                    try {
-                        if (like(ids[index], true)) likedNow++ else queuedOffline++
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        if (firstError == null) firstError = error.readableMessage()
-                        if (isFatalBulkLikeError(error)) {
-                            failed += ids.size - index
-                            break
-                        }
-                        failed++
-                    }
-                }
-                if (likedNow > 0) music.playlistsChanged()
-                messages.emit(bulkLikeMessage(likedNow, queuedOffline, failed, firstError))
+                val result = runBulkLike(ids, ::likeIfNeeded)
+                if (result.likedNow > 0) music.likedSongsChanged()
+                messages.emit(
+                    bulkLikeMessage(
+                        likedNow = result.likedNow,
+                        queuedOffline = result.queuedOffline,
+                        failed = result.failed,
+                        firstError = result.firstError,
+                        alreadyLiked = result.alreadyLiked,
+                    ),
+                )
             } finally {
                 ids.forEach(likingSongs::remove)
             }
@@ -778,10 +811,19 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
     }
 
     /** Likes or unlikes the song; offline it's kept and sent later. True when it went now. */
-    suspend fun like(id: String, value: Boolean): Boolean =
-        music.edits.sendOrKeep(org.ytm.app.core.PendingEdit(kind = if (value) org.ytm.app.core.EditKind.LIKE else org.ytm.app.core.EditKind.UNLIKE, videoId = id)) {
+    suspend fun like(id: String, value: Boolean, notify: Boolean = true): Boolean {
+        val sent = music.edits.sendOrKeep(
+            org.ytm.app.core.PendingEdit(
+                kind = if (value) org.ytm.app.core.EditKind.LIKE else org.ytm.app.core.EditKind.UNLIKE,
+                videoId = id,
+            ),
+        ) {
             music.client().like(id, value)
         }
+        music.markLiked(id, value)
+        if (sent && notify) music.likedSongsChanged()
+        return sent
+    }
     val accountRevision = music.accountRevision
 
     override fun onCleared() {
@@ -805,27 +847,77 @@ internal fun <T : Any> offlineQueue(songs: List<T>, index: Int, playable: Set<St
 
 internal fun offlineQueue(songs: List<Track>, index: Int, playable: Set<String>?) = offlineQueue(songs, index, playable) { it.id }
 
+internal enum class LikeOutcome { LIKED_NOW, QUEUED_OFFLINE, ALREADY_LIKED }
+
+internal data class BulkLikeResult(
+    val likedNow: Int,
+    val queuedOffline: Int,
+    val alreadyLiked: Int,
+    val failed: Int,
+    val firstError: String? = null,
+)
+
+internal suspend fun runBulkLike(
+    ids: List<String>,
+    likeOne: suspend (String) -> LikeOutcome,
+): BulkLikeResult {
+    var likedNow = 0
+    var queuedOffline = 0
+    var alreadyLiked = 0
+    var failed = 0
+    var firstError: String? = null
+    for (index in ids.indices) {
+        try {
+            when (likeOne(ids[index])) {
+                LikeOutcome.LIKED_NOW -> likedNow++
+                LikeOutcome.QUEUED_OFFLINE -> queuedOffline++
+                LikeOutcome.ALREADY_LIKED -> alreadyLiked++
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (firstError == null) firstError = error.readableMessage()
+            if (isFatalBulkLikeError(error)) {
+                failed += ids.size - index
+                break
+            }
+            failed++
+        }
+    }
+    return BulkLikeResult(likedNow, queuedOffline, alreadyLiked, failed, firstError)
+}
+
 internal fun isFatalBulkLikeError(error: Throwable): Boolean =
     error is uniffi.ytm_ffi.YtmException.SignInRequired ||
         error is uniffi.ytm_ffi.YtmException.AccountChanged ||
         error is uniffi.ytm_ffi.YtmException.RateLimited
 
-internal fun bulkLikeMessage(likedNow: Int, queuedOffline: Int, failed: Int, firstError: String? = null): String {
+internal fun bulkLikeMessage(
+    likedNow: Int,
+    queuedOffline: Int,
+    failed: Int,
+    firstError: String? = null,
+    alreadyLiked: Int = 0,
+): String {
     val total = likedNow + queuedOffline + failed
+    val alreadySuffix = if (alreadyLiked > 0) " · $alreadyLiked already liked" else ""
     return when {
+        total == 0 && alreadyLiked > 0 ->
+            if (alreadyLiked == 1) "Already in Liked songs" else "All $alreadyLiked songs are already in Liked songs"
         failed == 0 && queuedOffline == 0 ->
-            if (likedNow == 1) "Added to Liked songs" else "Added $likedNow songs to Liked songs"
+            (if (likedNow == 1) "Added to Liked songs" else "Added $likedNow songs to Liked songs") + alreadySuffix
         failed == 0 && likedNow == 0 ->
-            if (queuedOffline == 1) "Will like when back online" else "Will like $queuedOffline songs when back online"
+            (if (queuedOffline == 1) "Will like when back online" else "Will like $queuedOffline songs when back online") + alreadySuffix
         failed == 0 ->
-            "Liked $likedNow · $queuedOffline will sync when back online"
+            "Liked $likedNow · $queuedOffline will sync when back online$alreadySuffix"
         likedNow == 0 && queuedOffline == 0 ->
-            firstError ?: "Couldn't like these songs."
+            if (alreadyLiked > 0) "$alreadyLiked already liked · $failed failed."
+            else firstError ?: "Couldn't like these songs."
         queuedOffline == 0 ->
-            "Liked $likedNow of $total songs."
+            "Liked $likedNow of $total songs$alreadySuffix."
         likedNow == 0 ->
-            "Will like $queuedOffline of $total songs when back online."
+            "Will like $queuedOffline of $total songs when back online$alreadySuffix."
         else ->
-            "Liked $likedNow, queued $queuedOffline · $failed failed."
+            "Liked $likedNow, queued $queuedOffline$alreadySuffix · $failed failed."
     }
 }

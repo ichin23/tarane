@@ -1,5 +1,6 @@
 package org.ytm.app
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import uniffi.ytm_ffi.Card
@@ -31,6 +32,62 @@ class BulkLikeAndPlaylistPickerTest {
             bulkLikeMessage(likedNow = 0, queuedOffline = 2, failed = 1),
         )
         assertEquals("Liked 1, queued 1 · 1 failed.", bulkLikeMessage(likedNow = 1, queuedOffline = 1, failed = 1))
+    }
+
+    @Test
+    fun bulkLikeMessageCoversAlreadyLikedSongs() {
+        assertEquals(
+            "Already in Liked songs",
+            bulkLikeMessage(likedNow = 0, queuedOffline = 0, failed = 0, alreadyLiked = 1),
+        )
+        assertEquals(
+            "All 3 songs are already in Liked songs",
+            bulkLikeMessage(likedNow = 0, queuedOffline = 0, failed = 0, alreadyLiked = 3),
+        )
+        assertEquals(
+            "Added to Liked songs · 2 already liked",
+            bulkLikeMessage(likedNow = 1, queuedOffline = 0, failed = 0, alreadyLiked = 2),
+        )
+        assertEquals(
+            "Added 2 songs to Liked songs · 1 already liked",
+            bulkLikeMessage(likedNow = 2, queuedOffline = 0, failed = 0, alreadyLiked = 1),
+        )
+        assertEquals(
+            "Will like 2 songs when back online · 1 already liked",
+            bulkLikeMessage(likedNow = 0, queuedOffline = 2, failed = 0, alreadyLiked = 1),
+        )
+        assertEquals(
+            "2 already liked · 1 failed.",
+            bulkLikeMessage(likedNow = 0, queuedOffline = 0, failed = 1, alreadyLiked = 2),
+        )
+        assertEquals(
+            "Liked 1 of 2 songs · 1 already liked.",
+            bulkLikeMessage(likedNow = 1, queuedOffline = 0, failed = 1, alreadyLiked = 1),
+        )
+    }
+
+    @Test
+    fun runBulkLikeSkipsAlreadyLikedWithoutCountingAsNewlyLiked() = runBlocking {
+        val result = runBulkLike(listOf("a", "b", "c", "d")) { id ->
+            when (id) {
+                "a", "c" -> LikeOutcome.ALREADY_LIKED
+                "b" -> LikeOutcome.LIKED_NOW
+                else -> LikeOutcome.QUEUED_OFFLINE
+            }
+        }
+        assertEquals(
+            BulkLikeResult(likedNow = 1, queuedOffline = 1, alreadyLiked = 2, failed = 0),
+            result,
+        )
+    }
+
+    @Test
+    fun runBulkLikeAllAlreadyLikedProducesZeroNewlyLiked() = runBlocking {
+        val result = runBulkLike(listOf("a", "b")) { LikeOutcome.ALREADY_LIKED }
+        assertEquals(
+            BulkLikeResult(likedNow = 0, queuedOffline = 0, alreadyLiked = 2, failed = 0),
+            result,
+        )
     }
 
     @Test

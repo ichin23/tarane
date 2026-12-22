@@ -54,7 +54,7 @@ enum class TrackList(val title: String, val empty: String) {
 private class TrackListViewModel(private val music: MusicRepository, private val list: TrackList) : ViewModel() {
     val state = MutableStateFlow<LoadState<List<Track>>>(LoadState.Loading)
 
-    init { viewModelScope.launch { music.libraryRevision.collect { refresh() } } }
+    init { viewModelScope.launch { music.playlistRevision.collect { refresh() } } }
 
     fun refresh() {
         state.value = LoadState.Loading

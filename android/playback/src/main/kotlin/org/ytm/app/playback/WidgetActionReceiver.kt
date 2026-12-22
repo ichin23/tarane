@@ -97,8 +97,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             }
                             if (failed) {
                                 NowPlayingWidget.restoreLiked(appContext, targetVideoId, previousLiked)
-                            } else if (sent == true) {
-                                music.playlistsChanged()
+                            } else if (sent != null) {
+                                music.markLiked(targetVideoId, wanted)
+                                if (sent) music.likedSongsChanged()
                             }
                         }
                         if (completed == null && optimisticApplied) {

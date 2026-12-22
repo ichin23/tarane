@@ -89,7 +89,7 @@ private class LibraryViewModel(private val music: MusicRepository) : ViewModel()
 }
 
 /** The liked songs playlist, as the desktop opens it. */
-internal const val LIKED_MUSIC = "LM"
+internal const val LIKED_MUSIC = org.ytm.app.core.LIKED_MUSIC_PLAYLIST_ID
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable

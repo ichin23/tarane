@@ -26,7 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -624,43 +626,59 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                 Modifier.fillMaxSize().graphicsLayer { alpha = 1f - fraction(panel.value, 0f, PlayerMotion.COVER_CONTENT_GONE_AT) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.weight(1f))
-                // The cover's slot: the shared cover layer draws it here, with the swipe and pause scale.
-                Box(
-                    Modifier.widthIn(max = 440.dp).fillMaxWidth().aspectRatio(1f)
-                        .coverSlot(layer, CoverSlot.FULL)
-                        // Swipe the cover sideways to skip.
-                        .pointerInput(song.mediaId) {
-                            val threshold = with(density) { PlayerMotion.FULL_SKIP_DISTANCE.toPx() }
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    if (swipe < -threshold) { tick(); model.next() }
-                                    else if (swipe > threshold) { tick(); model.previous() }
-                                    swipe = 0f
-                                },
-                                onDragCancel = { swipe = 0f },
-                            ) { change, delta -> change.consume(); swipe += delta }
-                        }
-                        // Double-tap the right half to jump forward, the left half to jump back;
-                        // taps in quick succession add up, as on a video. With "Tap the playing
-                        // song to pause" on, a single tap pauses or resumes.
-                        .pointerInput(song.mediaId, tapToToggle) {
-                            detectTapGestures(onTap = if (tapToToggle) ({ _: Offset -> tick(); model.toggle() }) else null, onDoubleTap = { at ->
-                                val forward = at.x > size.width / 2f
-                                val prefs = model.settings.current
-                                val seconds = if (forward) prefs.skipForwardSeconds else prefs.skipBackSeconds
-                                tick()
-                                model.skip(if (forward) seconds else -seconds)
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                val last = layer.seekHint
-                                val total = if (last != null && last.forward == forward && now - last.at < 1_200) last.seconds + seconds else seconds
-                                layer.seekHint = SeekHint(forward, total, now)
-                            })
-                        },
-                )
-                // The line being sung, between the cover and the title; tap for all the lyrics.
-                LyricPreview(id, response, lyricPosition, Modifier.padding(top = 18.dp)) { mode = PlayerMode.LYRICS }
-                Spacer(Modifier.weight(1f))
+                // Measure the title/artist row first, then fit the cover and optional lyric preview
+                // in the remaining space so the artist subtitle is never clipped when lyrics appear.
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    // The cover's slot: the shared cover layer draws it here, with the swipe and pause scale.
+                    Box(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .layout { measurable, constraints ->
+                                val side = nowPlayingCoverSidePx(
+                                    availableWidthPx = constraints.maxWidth,
+                                    availableHeightPx = constraints.maxHeight,
+                                    maxSidePx = 440.dp.roundToPx(),
+                                )
+                                val placeable = measurable.measure(Constraints.fixed(side, side))
+                                layout(side, side) { placeable.place(0, 0) }
+                            }
+                            .coverSlot(layer, CoverSlot.FULL)
+                            // Swipe the cover sideways to skip.
+                            .pointerInput(song.mediaId) {
+                                val threshold = with(density) { PlayerMotion.FULL_SKIP_DISTANCE.toPx() }
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (swipe < -threshold) { tick(); model.next() }
+                                        else if (swipe > threshold) { tick(); model.previous() }
+                                        swipe = 0f
+                                    },
+                                    onDragCancel = { swipe = 0f },
+                                ) { change, delta -> change.consume(); swipe += delta }
+                            }
+                            // Double-tap the right half to jump forward, the left half to jump back;
+                            // taps in quick succession add up, as on a video. With "Tap the playing
+                            // song to pause" on, a single tap pauses or resumes.
+                            .pointerInput(song.mediaId, tapToToggle) {
+                                detectTapGestures(onTap = if (tapToToggle) ({ _: Offset -> tick(); model.toggle() }) else null, onDoubleTap = { at ->
+                                    val forward = at.x > size.width / 2f
+                                    val prefs = model.settings.current
+                                    val seconds = if (forward) prefs.skipForwardSeconds else prefs.skipBackSeconds
+                                    tick()
+                                    model.skip(if (forward) seconds else -seconds)
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    val last = layer.seekHint
+                                    val total = if (last != null && last.forward == forward && now - last.at < 1_200) last.seconds + seconds else seconds
+                                    layer.seekHint = SeekHint(forward, total, now)
+                                })
+                            },
+                    )
+                    // The line being sung, between the cover and the title; tap for all the lyrics.
+                    LyricPreview(id, response, lyricPosition, Modifier.padding(top = 14.dp)) { mode = PlayerMode.LYRICS }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(song.mediaMetadata.title?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -865,6 +883,14 @@ private fun RowScope.ToolbarItem(icon: ImageVector, label: String, selected: Boo
 
 /** Which panel the middle of the player shows. */
 internal enum class PlayerMode { COVER, LYRICS, QUEUE }
+
+/**
+ * Square side length for Now Playing's cover slot: fills available width up to [maxSidePx]
+ * when vertical space allows, and shrinks to fit [availableHeightPx] otherwise so the lyric
+ * preview and title/artist row stay visible.
+ */
+internal fun nowPlayingCoverSidePx(availableWidthPx: Int, availableHeightPx: Int, maxSidePx: Int): Int =
+    minOf(availableWidthPx, availableHeightPx, maxSidePx).coerceAtLeast(0)
 
 /** "Sleeps in 12 min" under the header while the sleep timer runs; tap to change it. */
 @Composable

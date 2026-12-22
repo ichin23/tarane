@@ -40,9 +40,12 @@ class WidgetLayoutBucketTest {
         assertEquals(WidgetBucket.COMPACT, matchResponsive(230f, 70f))
         assertEquals(WidgetBucket.BAR, matchResponsive(320f, 70f))
         assertEquals(WidgetBucket.BAR, matchResponsive(375f, 100f))
-        // Wide 2-row spans (Pixel + One UI 3x2 / 4x2 / 5x2)
+        // Wide 2-row spans (Pixel + One UI + Supernova + ColorOS 3x2 / 4x2 / 5x2)
         assertEquals(WidgetBucket.EXPANDED, matchResponsive(220f, 135f))
+        assertEquals(WidgetBucket.EXPANDED, matchResponsive(320f, 125f))
         assertEquals(WidgetBucket.EXPANDED, matchResponsive(320f, 135f))
+        assertEquals(WidgetBucket.EXPANDED, matchResponsive(333f, 153f))
+        assertEquals(WidgetBucket.EXPANDED, matchResponsive(336f, 210f))
         assertEquals(WidgetBucket.EXPANDED, matchResponsive(274f, 214f))
         assertEquals(WidgetBucket.EXPANDED, matchResponsive(375f, 214f))
         assertEquals(WidgetBucket.EXPANDED, matchResponsive(473f, 214f))
@@ -54,6 +57,25 @@ class WidgetLayoutBucketTest {
         assertEquals(WidgetBucket.VERTICAL, matchResponsive(274f, 333f))
         assertEquals(WidgetBucket.VERTICAL, matchResponsive(320f, 275f))
         assertEquals(WidgetBucket.VERTICAL, matchResponsive(375f, 333f))
+    }
+
+    @Test
+    fun responsiveMapUsesDistinctInstancePerSizeAnchor() {
+        val built = mutableListOf<WidgetBucket>()
+        val map = NowPlayingWidget.buildResponsiveMap(
+            key = { w, h -> w to h },
+            value = { bucket ->
+                built += bucket
+                Any()
+            },
+        )
+
+        assertEquals(NowPlayingWidget.RESPONSIVE_SIZE_BUCKETS.size, map.size)
+        assertEquals(NowPlayingWidget.RESPONSIVE_SIZE_BUCKETS.size, built.size)
+        val distinctInstances = java.util.IdentityHashMap<Any, Boolean>().apply {
+            map.values.forEach { put(it, true) }
+        }
+        assertEquals(map.size, distinctInstances.size)
     }
 
     @Test
