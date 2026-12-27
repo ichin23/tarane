@@ -206,8 +206,8 @@ internal fun LyricsContent(
     addOns: LyricsAddOns? = null,
     /** Makes a story card from a line (its index in [storyLines]); null shares the line's words instead. */
     card: ((Int) -> Unit)? = null,
-    /** Opens the image share sheet with the given lyric line preselected. */
-    onShareStory: ((String) -> Unit)? = null,
+    /** Opens the image share sheet with the given lyric line index preselected. */
+    onShareStory: ((Int) -> Unit)? = null,
     seek: (Long) -> Unit,
 ) {
     val state = response?.takeIf { it.first == videoId }?.second ?: LoadState.Loading
@@ -232,7 +232,7 @@ private fun LyricsLines(
     togglePlay: () -> Unit,
     addOns: LyricsAddOns?,
     card: ((Int) -> Unit)?,
-    onShareStory: ((String) -> Unit)?,
+    onShareStory: ((Int) -> Unit)?,
     seek: (Long) -> Unit,
 ) {
     val glass = LocalGlass.current
@@ -274,7 +274,7 @@ private fun LyricsLines(
             shown,
             shareLine = { shareLine(shown.line) },
             explainLine = explain?.let { { closeMeaning(); question = LyricQuestion(shown.index) } },
-            shareStory = onShareStory?.let { share -> { share(shown.line) } },
+            shareStory = onShareStory?.let { share -> { share(shown.index) } },
             close = ::closeMeaning,
         )
     }

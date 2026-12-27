@@ -563,14 +563,13 @@ internal class PlayerModel(app: Application) : AndroidViewModel(app), SongAction
         )
     }
 
-    fun shareCurrentStory(initialLyricLine: String? = null) {
+    fun shareCurrentStory(initialRawLyricIndex: Int? = null) {
         val current = state.value.current ?: return
         val id = current.mediaId.substringBefore('/')
         val loaded = lyricsState.value?.takeIf { it.first == id }?.second as? LoadState.Ready
-        val lines = LyricSelection.extractLines(loaded?.value)
-        val initialIndex = initialLyricLine?.trim()?.takeIf { it.isNotEmpty() }?.let { target ->
-            lines.indexOfFirst { it == target }.takeIf { it >= 0 }
-        }
+        val lyrics = loaded?.value
+        val lines = LyricSelection.extractLines(lyrics)
+        val initialIndex = LyricSelection.mapRawIndex(lyrics, initialRawLyricIndex)
         val meta = current.mediaMetadata
         storyState.value = StoryRequest(
             videoId = id,

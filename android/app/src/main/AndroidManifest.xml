@@ -13,6 +13,10 @@
             <action android:name="com.instagram.share.ADD_TO_STORY" />
             <data android:mimeType="image/png" />
         </intent>
+        <intent>
+            <action android:name="com.instagram.share.ADD_TO_STORY" />
+            <data android:mimeType="video/mp4" />
+        </intent>
     </queries>
     <application android:name="org.ytm.app.core.YtmApplication" android:label="@string/app_name" android:icon="@mipmap/tarane_icon" android:roundIcon="@mipmap/tarane_icon_round"
         android:allowBackup="true" android:fullBackupContent="@xml/backup_rules"

@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 internal data class ShareAvailability(
     val instagramStories: Boolean,
@@ -30,6 +31,8 @@ internal object StoryShare {
     private const val INSTAGRAM = "com.instagram.android"
     private const val INSTAGRAM_ACTION = "com.instagram.share.ADD_TO_STORY"
     private val WHATSAPP_PACKAGES = listOf("com.whatsapp", "com.whatsapp.w4b")
+    internal const val CACHE_TTL_MS = 60L * 60L * 1000L
+    internal const val MAX_CACHED_FILES = 24
 
     fun detect(context: Context): ShareAvailability {
         val pm = context.packageManager
@@ -42,29 +45,184 @@ internal object StoryShare {
         return ShareAvailability(instagramStories = hasInstagram, whatsAppPackage = whatsApp)
     }
 
-    suspend fun writeCachePng(context: Context, bitmap: Bitmap): Uri = withContext(Dispatchers.IO) {
+    internal fun prepareStoriesCacheDir(context: Context): File {
         val dir = File(context.cacheDir, "stories").apply { mkdirs() }
-        dir.listFiles()?.forEach { old -> if (old.isFile) old.delete() }
-        writePng(context, dir, "tarane-story.png", bitmap)
+        pruneExpiredCacheFiles(dir, System.currentTimeMillis()) { expired ->
+            runCatching {
+                context.revokeUriPermission(fileUri(context, expired), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        return dir
+    }
+
+    internal fun pruneExpiredCacheFiles(
+        dir: File,
+        nowMs: Long,
+        ttlMs: Long = CACHE_TTL_MS,
+        maxFiles: Int = MAX_CACHED_FILES,
+        onBeforeDelete: (File) -> Unit = {},
+    ) {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        val active = ArrayList<File>(files.size)
+        for (file in files) {
+            if (nowMs - file.lastModified() >= ttlMs) {
+                onBeforeDelete(file)
+                file.delete()
+            } else {
+                active.add(file)
+            }
+        }
+        if (active.size > maxFiles) {
+            active.sortBy { it.lastModified() }
+            for (i in 0 until active.size - maxFiles) {
+                val oldest = active[i]
+                onBeforeDelete(oldest)
+                oldest.delete()
+            }
+        }
+    }
+
+    internal fun uniqueCacheToken(): String =
+        UUID.randomUUID().toString().replace("-", "").take(12)
+
+    internal fun createUniqueFile(dir: File, fileName: String): File {
+        dir.mkdirs()
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        var candidate = File(dir, fileName)
+        var suffix = 2
+        while (!candidate.createNewFile()) {
+            candidate = if (suffix <= 999) {
+                File(dir, "$stem-$suffix$ext")
+            } else {
+                File(dir, "$stem-${uniqueCacheToken()}$ext")
+            }
+            suffix++
+        }
+        return candidate
+    }
+
+    suspend fun writeCachePng(context: Context, bitmap: Bitmap): Uri = withContext(Dispatchers.IO) {
+        val dir = prepareStoriesCacheDir(context)
+        writePng(context, dir, "tarane-story-${uniqueCacheToken()}.png", bitmap)
     }
 
     suspend fun writeInstagramAssets(
         context: Context,
         assets: InstagramStoryAssets,
     ): Pair<Uri, Uri?> = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "stories").apply { mkdirs() }
-        dir.listFiles()?.forEach { old -> if (old.isFile) old.delete() }
-        val stickerUri = writePng(context, dir, "tarane-story-sticker.png", assets.sticker)
-        val backgroundUri = assets.background?.let { writePng(context, dir, "tarane-story-bg.png", it) }
+        val dir = prepareStoriesCacheDir(context)
+        val token = uniqueCacheToken()
+        val stickerUri = writePng(context, dir, "tarane-story-sticker-$token.png", assets.sticker)
+        val backgroundUri = assets.background?.let { writePng(context, dir, "tarane-story-bg-$token.png", it) }
         stickerUri to backgroundUri
     }
+
+    fun fileUri(context: Context, file: File): Uri =
+        FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 
     private fun writePng(context: Context, dir: File, fileName: String, bitmap: Bitmap): Uri {
         val file = File(dir, fileName)
         FileOutputStream(file).use { out ->
             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Could not encode story image" }
         }
-        return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        return fileUri(context, file)
+    }
+
+    fun openInstagramStoryVideo(context: Context, videoUri: Uri): Boolean {
+        val intent = Intent(INSTAGRAM_ACTION)
+            .setPackage(INSTAGRAM)
+            .setDataAndType(videoUri, "video/mp4")
+            .putExtra("source_application", context.packageName)
+            .apply { clipData = ClipData.newRawUri("Tarane Story", videoUri) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.grantUriPermission(INSTAGRAM, videoUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    fun openWhatsAppVideo(context: Context, pkg: String, uri: Uri, caption: String): Boolean {
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType("video/mp4")
+            .setPackage(pkg)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_TEXT, caption)
+            .apply { clipData = ClipData.newRawUri("Tarane Story", uri) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    fun openSystemChooserVideo(context: Context, uri: Uri, title: String, caption: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("video/mp4")
+            .putExtra(Intent.EXTRA_SUBJECT, title)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .putExtra(Intent.EXTRA_TEXT, caption)
+            .apply { clipData = ClipData.newRawUri("Tarane Story", uri) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(
+            Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+
+    suspend fun saveVideoToGallery(context: Context, sourceFile: File, title: String): Boolean = withContext(Dispatchers.IO) {
+        val name = StoryFormatting.safeVideoFileName(title)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Tarane")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext false
+            try {
+                val ok = resolver.openOutputStream(uri)?.use { out ->
+                    sourceFile.inputStream().use { input -> input.copyTo(out) }
+                    true
+                } == true
+                if (!ok) {
+                    resolver.delete(uri, null, null)
+                    return@withContext false
+                }
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+            ) return@withContext false
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Tarane").apply {
+                mkdirs()
+            }
+            val dest = createUniqueFile(dir, name)
+            try {
+                sourceFile.inputStream().use { input ->
+                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+                }
+            } catch (e: Exception) {
+                dest.delete()
+                throw e
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
+            true
+        }
     }
 
     fun openInstagramStory(
@@ -168,9 +326,15 @@ internal object StoryShare {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Tarane").apply {
                 mkdirs()
             }
-            val file = File(dir, name)
-            val ok = FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            val file = createUniqueFile(dir, name)
+            val ok = try {
+                FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            } catch (e: Exception) {
+                file.delete()
+                throw e
+            }
             if (ok) MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/png"), null)
+            else file.delete()
             ok
         }
     }

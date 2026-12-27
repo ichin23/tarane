@@ -9,9 +9,11 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -33,16 +35,28 @@ import org.ytm.app.core.vivid
 import uniffi.ytm_ffi.Lyrics
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
-internal enum class StoryBackdrop(val label: String) {
-    MINIMAL("Minimal"),
-    MINIMAL_MESH("Minimal mesh"),
-    COVER_MESH("Cover mesh"),
+internal enum class StoryBackground(val label: String) {
+    GRADIENT("Gradient"),
+    MESH("Mesh"),
     DARK("Dark"),
+    COVER("Cover"),
+    PHOTO("Photo"),
+}
+
+internal enum class StoryBackdrop(
+    val label: String,
+    val defaultBackground: StoryBackground,
+) {
+    MINIMAL("Minimal", StoryBackground.GRADIENT),
+    MESH("Mesh", StoryBackground.MESH),
+    VINYL("Vinyl", StoryBackground.COVER),
     ;
 
-    val isMinimal: Boolean get() = this == MINIMAL || this == MINIMAL_MESH
+    val isMinimal: Boolean get() = this == MINIMAL
+    val isVideo: Boolean get() = this == VINYL
 }
 
 internal data class MinimalPalette(
@@ -130,7 +144,7 @@ internal data class StoryRequest(
 
 /** Contiguous selection of up to [MAX_LINES] lyric lines for a Story card. */
 internal object LyricSelection {
-    const val MAX_LINES = 4
+    const val MAX_LINES = 10
 
     fun initial(lines: List<String>, index: Int?): IntRange? {
         if (index != null && index in lines.indices && lines[index].isNotBlank()) return index..index
@@ -156,6 +170,26 @@ internal object LyricSelection {
         }
         return lyrics.plainText.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
     }
+
+    fun mapRawIndex(lyrics: Lyrics?, rawIndex: Int?): Int? {
+        if (lyrics == null || rawIndex == null || rawIndex < 0) return null
+        val raw = if (lyrics.lines.isNotEmpty()) {
+            lyrics.lines.sortedBy { it.startMs }.map { it.text }
+        } else {
+            lyrics.plainText.orEmpty().lines()
+        }
+        return mapNonBlankIndex(raw, rawIndex)
+    }
+
+    internal fun mapNonBlankIndex(rawLines: List<String>, rawIndex: Int?): Int? {
+        if (rawIndex == null || rawIndex !in rawLines.indices) return null
+        if (rawLines[rawIndex].trim().isEmpty()) return null
+        var mapped = 0
+        for (i in 0 until rawIndex) {
+            if (rawLines[i].trim().isNotEmpty()) mapped++
+        }
+        return mapped
+    }
 }
 
 internal object StoryFormatting {
@@ -164,9 +198,10 @@ internal object StoryFormatting {
         val chars = lines.sumOf { it.length }
         val base = when {
             lines.size <= 2 && chars <= 48 -> 52f
-            chars <= 100 -> 46f
-            chars <= 170 -> 40f
-            else -> 35f
+            lines.size <= 4 && chars <= 100 -> 46f
+            lines.size <= 5 && chars <= 170 -> 40f
+            lines.size <= 7 && chars <= 280 -> 34f
+            else -> 28f
         }
         return base * scale
     }
@@ -183,6 +218,14 @@ internal object StoryFormatting {
             .trim('-')
             .take(40)
         return if (slug.isEmpty()) "tarane-story.png" else "tarane-$slug.png"
+    }
+
+    fun safeVideoFileName(title: String): String {
+        val slug = title.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(40)
+        return if (slug.isEmpty()) "tarane-story.mp4" else "tarane-$slug.mp4"
     }
 }
 
@@ -242,6 +285,30 @@ internal object StoryCardRenderer {
         }
     }
 
+    suspend fun loadBackgroundPhoto(context: Context, uri: Uri?): Bitmap? {
+        if (uri == null) return null
+        val request = ImageRequest.Builder(context)
+            .data(uri)
+            .size(WIDTH, HEIGHT)
+            .allowHardware(false)
+            .build()
+        return try {
+            val result = context.imageLoader.execute(request) as? SuccessResult ?: return null
+            val drawable = result.drawable
+            val w = drawable.intrinsicWidth.coerceAtLeast(1)
+            val h = drawable.intrinsicHeight.coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, w, h)
+            drawable.draw(canvas)
+            bitmap
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun render(
         context: Context,
         request: StoryRequest,
@@ -249,9 +316,31 @@ internal object StoryCardRenderer {
         mode: StoryMode,
         backdrop: StoryBackdrop,
         selectedLyrics: List<String>,
+        background: StoryBackground = backdrop.defaultBackground,
+        customBackground: Bitmap? = null,
+        showLogo: Boolean = false,
         width: Int = WIDTH,
         height: Int = HEIGHT,
     ): Bitmap = withContext(Dispatchers.Default) {
+        if (backdrop.isVideo) {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val scene = StoryMotionScene.create(
+                context = context,
+                request = request,
+                cover = cover,
+                background = background,
+                customBackground = customBackground,
+                showLogo = showLogo,
+                width = width,
+                height = height,
+            )
+            try {
+                scene.drawFrame(Canvas(bitmap), StoryMotionTimeline.INTRO_END_MS)
+            } finally {
+                scene.recycle()
+            }
+            return@withContext bitmap
+        }
         val s = width / 1080f
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -264,9 +353,9 @@ internal object StoryCardRenderer {
         val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
         val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
-        val minimalPalette = minimalPaletteFor(backdrop, coverAccent)
+        val minimalPalette = minimalPaletteFor(background, coverAccent)
 
-        drawBackdrop(canvas, width.toFloat(), height.toFloat(), backdrop, vividAccent, meshInts, minimalPalette)
+        drawBackdrop(canvas, width.toFloat(), height.toFloat(), background, cover, customBackground, vividAccent, meshInts, minimalPalette)
 
         val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
         if (backdrop.isMinimal) {
@@ -274,13 +363,13 @@ internal object StoryCardRenderer {
                 drawMinimalLyrics(
                     context, canvas, request, cover, minimalPalette,
                     selectedLyrics, extraBold, semiBold, medium,
-                    width, height.toFloat(), s,
+                    width, height.toFloat(), s, showLogo,
                 )
             } else {
                 drawMinimalSong(
                     context, canvas, request, cover, minimalPalette,
                     extraBold, semiBold, medium,
-                    width.toFloat(), height.toFloat(), s,
+                    width.toFloat(), height.toFloat(), s, showLogo,
                 )
             }
             return@withContext bitmap
@@ -295,13 +384,13 @@ internal object StoryCardRenderer {
             drawLyricsCard(
                 context, canvas, request, cover, vividAccent,
                 selectedLyrics, extraBold, semiBold, medium,
-                cardLeft, cardW, cardPad, contentW, height.toFloat(), width, s,
+                cardLeft, cardW, cardPad, contentW, height.toFloat(), width, s, showLogo,
             )
         } else {
             drawSongCard(
                 context, canvas, request, cover, vividAccent,
                 extraBold, semiBold, medium,
-                cardLeft, cardW, cardPad, contentW, height.toFloat(), s,
+                cardLeft, cardW, cardPad, contentW, height.toFloat(), s, showLogo,
             )
         }
         bitmap
@@ -318,6 +407,9 @@ internal object StoryCardRenderer {
         mode: StoryMode,
         backdrop: StoryBackdrop,
         selectedLyrics: List<String>,
+        background: StoryBackground = backdrop.defaultBackground,
+        customBackground: Bitmap? = null,
+        showLogo: Boolean = false,
     ): InstagramStoryAssets = withContext(Dispatchers.Default) {
         val extraBold = loadFont(context, R.font.inter_extrabold, Typeface.DEFAULT_BOLD)
         val semiBold = loadFont(context, R.font.inter_semibold, Typeface.DEFAULT_BOLD)
@@ -327,19 +419,19 @@ internal object StoryCardRenderer {
         val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
         val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
-        val minimalPalette = minimalPaletteFor(backdrop, coverAccent)
+        val minimalPalette = minimalPaletteFor(background, coverAccent)
 
         val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
-        if (backdrop == StoryBackdrop.MINIMAL) {
+        if (backdrop.isMinimal && background == StoryBackground.GRADIENT) {
             val sticker = if (useLyrics) {
                 renderMinimalLyricsSticker(
                     context, request, cover, minimalPalette,
-                    selectedLyrics, extraBold, semiBold, medium,
+                    selectedLyrics, extraBold, semiBold, medium, showLogo,
                 )
             } else {
                 renderMinimalSongSticker(
                     context, request, cover, minimalPalette,
-                    extraBold, semiBold, medium,
+                    extraBold, semiBold, medium, showLogo,
                 )
             }
             return@withContext InstagramStoryAssets(
@@ -350,42 +442,58 @@ internal object StoryCardRenderer {
             )
         }
 
-        val background = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+        val backgroundBmp = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         drawBackdrop(
-            Canvas(background), WIDTH.toFloat(), HEIGHT.toFloat(),
-            backdrop, vividAccent, meshInts, minimalPalette,
+            Canvas(backgroundBmp), WIDTH.toFloat(), HEIGHT.toFloat(),
+            background, cover, customBackground, vividAccent, meshInts, minimalPalette,
         )
 
-        val sticker = if (backdrop == StoryBackdrop.MINIMAL_MESH) {
+        val sticker = if (backdrop.isMinimal) {
             if (useLyrics) {
                 renderMinimalLyricsSticker(
                     context, request, cover, minimalPalette,
-                    selectedLyrics, extraBold, semiBold, medium,
+                    selectedLyrics, extraBold, semiBold, medium, showLogo,
                 )
             } else {
                 renderMinimalSongSticker(
                     context, request, cover, minimalPalette,
-                    extraBold, semiBold, medium,
+                    extraBold, semiBold, medium, showLogo,
                 )
             }
         } else if (useLyrics) {
             renderLyricsCardSticker(
                 context, request, cover, vividAccent,
-                selectedLyrics, extraBold, semiBold, medium,
+                selectedLyrics, extraBold, semiBold, medium, showLogo,
             )
         } else {
             renderSongCardSticker(
                 context, request, cover, vividAccent,
-                extraBold, semiBold, medium,
+                extraBold, semiBold, medium, showLogo,
             )
         }
-        InstagramStoryAssets(sticker = sticker, background = background)
+        InstagramStoryAssets(sticker = sticker, background = backgroundBmp)
     }
 
-    private fun minimalPaletteFor(backdrop: StoryBackdrop, coverAccent: Int?): MinimalPalette {
+    internal fun drawStoryBackground(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        background: StoryBackground,
+        cover: Bitmap?,
+        customBackground: Bitmap? = null,
+    ) {
+        val coverAccent = cover?.let(ArtAccent::of)
+        val accentInt = coverAccent ?: ArtAccent.DEFAULT
+        val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
+        val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
+        val minimalPalette = minimalPaletteFor(background, coverAccent)
+        drawBackdrop(canvas, width, height, background, cover, customBackground, vividAccent, meshInts, minimalPalette)
+    }
+
+    private fun minimalPaletteFor(background: StoryBackground, coverAccent: Int?): MinimalPalette {
         val base = MinimalPalette.fromColor(coverAccent ?: 0xFF666666.toInt())
-        if (backdrop != StoryBackdrop.MINIMAL_MESH) return base
-        // Over the brighter Cover mesh backdrop, lift the header tint so the brand mark reads cleanly.
+        if (background == StoryBackground.GRADIENT) return base
+        // Over brighter mesh/cover or dark backdrops, lift the header tint so the brand mark reads cleanly.
         val (h, s, _) = MinimalPalette.rgbToHsv(base.headerTint)
         return base.copy(
             bgMid = 0xFF141016.toInt(),
@@ -401,6 +509,7 @@ internal object StoryCardRenderer {
         extraBold: Typeface,
         semiBold: Typeface,
         medium: Typeface,
+        showLogo: Boolean,
     ): Bitmap {
         val s = 1.5f
         val artSize = 406f * s
@@ -418,7 +527,8 @@ internal object StoryCardRenderer {
         val gapHeaderToCover = 27f * s
         val gapCoverToTitle = 34f * s
         val gapTitleToSubtitle = 18f * s
-        val blockH = headerH + gapHeaderToCover + artSize + gapCoverToTitle +
+        val headerBlockH = if (showLogo) headerH + gapHeaderToCover else 0f
+        val blockH = headerBlockH + artSize + gapCoverToTitle +
             titleLayout.height + gapTitleToSubtitle + subtitleLayout.height
 
         val pad = 24f * s
@@ -428,8 +538,10 @@ internal object StoryCardRenderer {
         val canvas = Canvas(bitmap)
 
         var y = pad
-        drawMinimalBrandHeader(context, canvas, pad, y, headerH, palette, semiBold, s)
-        y += headerH + gapHeaderToCover
+        if (showLogo) {
+            drawMinimalBrandHeader(context, canvas, pad, y, headerH, palette, semiBold, s)
+            y += headerH + gapHeaderToCover
+        }
         drawCover(context, canvas, cover, pad, y, artSize, 10f * s, s, drawBorder = false)
         y += artSize + gapCoverToTitle
         drawLayout(canvas, titleLayout, pad, y)
@@ -447,6 +559,7 @@ internal object StoryCardRenderer {
         extraBold: Typeface,
         semiBold: Typeface,
         medium: Typeface,
+        showLogo: Boolean,
     ): Bitmap {
         val s = 1.2f
         val virtualW = (WIDTH * s).toInt()
@@ -471,14 +584,21 @@ internal object StoryCardRenderer {
         val barW = 6f * s
         val barGap = 24f * s
         val quoteW = (contentW - barW - barGap).toInt().coerceAtLeast(1)
-        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, virtualW), Color.WHITE, -0.025f)
-        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
-        val lineGap = 18f * s
-        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
-
         val gapHeaderToTrack = 36f * s
         val gapTrackToQuote = 44f * s
-        val blockH = headerH + gapHeaderToTrack + trackRowH + gapTrackToQuote + quoteBlockH
+        val headerBlockH = if (showLogo) headerH + gapHeaderToTrack else 0f
+        val maxQuoteH = (1600f * s - headerBlockH - trackRowH - gapTrackToQuote).coerceAtLeast(320f * s)
+        val (quoteLayouts, lineGap) = fitQuoteLayouts(
+            selectedLyrics = selectedLyrics,
+            extraBold = extraBold,
+            color = Color.WHITE,
+            quoteW = quoteW,
+            canvasWidth = virtualW,
+            s = s,
+            maxQuoteHeight = maxQuoteH,
+        )
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
+        val blockH = headerBlockH + trackRowH + gapTrackToQuote + quoteBlockH
 
         val pad = 24f * s
         val bmpW = (colW + pad * 2f).toInt().coerceAtLeast(1)
@@ -487,8 +607,10 @@ internal object StoryCardRenderer {
         val canvas = Canvas(bitmap)
 
         var y = pad
-        drawMinimalBrandHeader(context, canvas, pad, y, headerH, palette, semiBold, s)
-        y += headerH + gapHeaderToTrack
+        if (showLogo) {
+            drawMinimalBrandHeader(context, canvas, pad, y, headerH, palette, semiBold, s)
+            y += headerH + gapHeaderToTrack
+        }
 
         drawCover(context, canvas, cover, pad, y + (trackRowH - thumbSize) / 2f, thumbSize, 10f * s, s, drawBorder = false)
         val textTop = y + (trackRowH - trackTextH) / 2f
@@ -517,6 +639,7 @@ internal object StoryCardRenderer {
         extraBold: Typeface,
         semiBold: Typeface,
         medium: Typeface,
+        showLogo: Boolean,
     ): Bitmap {
         val s = 1f
         val cardW = 864f
@@ -534,8 +657,9 @@ internal object StoryCardRenderer {
         var contentH = artSize + 48f + titleLayout.height
         if (artistLayout != null) contentH += 14f + artistLayout.height
         if (albumLayout != null) contentH += 10f + albumLayout.height
-        contentH += 42f + 34f + 48f
-        val cardH = (contentH + cardPad * 2f).coerceIn(920f, 1460f)
+        if (showLogo) contentH += 42f + 34f + 48f
+        val minCardH = if (showLogo) 920f else 820f
+        val cardH = (contentH + cardPad * 2f).coerceIn(minCardH, 1460f)
 
         val shadowPad = 68f
         val bmpW = (cardW + shadowPad * 2f).toInt()
@@ -544,7 +668,7 @@ internal object StoryCardRenderer {
         drawSongCard(
             context, Canvas(bitmap), request, cover, vividAccent,
             extraBold, semiBold, medium,
-            shadowPad, cardW, cardPad, contentW, bmpH.toFloat(), s,
+            shadowPad, cardW, cardPad, contentW, bmpH.toFloat(), s, showLogo,
         )
         return bitmap
     }
@@ -558,6 +682,7 @@ internal object StoryCardRenderer {
         extraBold: Typeface,
         semiBold: Typeface,
         medium: Typeface,
+        showLogo: Boolean,
     ): Bitmap {
         val s = 1f
         val cardW = 864f
@@ -571,12 +696,23 @@ internal object StoryCardRenderer {
         val headerH = max(thumbSize, headerTitle.height + (headerArtist?.let { 8f + it.height } ?: 0f))
 
         val quoteW = (contentW - 7f - 28f).toInt().coerceAtLeast(1)
-        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, WIDTH), INK, -0.025f)
-        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
-        val quoteBlockH = quoteLayouts.sumOf { it.height } + 18f * (quoteLayouts.size - 1).coerceAtLeast(0)
+        val footerReserve = if (showLogo) 48f + 34f + 48f else 0f
+        val maxQuoteH = (1480f - cardPad * 2f - headerH - 36f - 44f - footerReserve).coerceAtLeast(240f)
+        val (quoteLayouts, lineGap) = fitQuoteLayouts(
+            selectedLyrics = selectedLyrics,
+            extraBold = extraBold,
+            color = INK,
+            quoteW = quoteW,
+            canvasWidth = WIDTH,
+            s = s,
+            maxQuoteHeight = maxQuoteH,
+        )
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
 
-        val contentH = headerH + 36f + 44f + quoteBlockH + 48f + 34f + 48f
-        val cardH = (contentH + cardPad * 2f).coerceIn(760f, 1480f)
+        var contentH = headerH + 36f + 44f + quoteBlockH
+        if (showLogo) contentH += 48f + 34f + 48f
+        val minCardH = if (showLogo) 760f else 620f
+        val cardH = (contentH + cardPad * 2f).coerceIn(minCardH, 1480f)
 
         val shadowPad = 68f
         val bmpW = (cardW + shadowPad * 2f).toInt()
@@ -585,7 +721,7 @@ internal object StoryCardRenderer {
         drawLyricsCard(
             context, Canvas(bitmap), request, cover, vividAccent,
             selectedLyrics, extraBold, semiBold, medium,
-            shadowPad, cardW, cardPad, contentW, bmpH.toFloat(), WIDTH, s,
+            shadowPad, cardW, cardPad, contentW, bmpH.toFloat(), WIDTH, s, showLogo,
         )
         return bitmap
     }
@@ -594,14 +730,16 @@ internal object StoryCardRenderer {
         canvas: Canvas,
         w: Float,
         h: Float,
-        backdrop: StoryBackdrop,
+        background: StoryBackground,
+        cover: Bitmap?,
+        customBackground: Bitmap?,
         vividAccent: Int,
         meshInts: IntArray,
         minimalPalette: MinimalPalette,
     ) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        when (backdrop) {
-            StoryBackdrop.MINIMAL -> {
+        when (background) {
+            StoryBackground.GRADIENT -> {
                 paint.shader = LinearGradient(
                     0f, 0f, 0f, h,
                     intArrayOf(minimalPalette.bgTop, minimalPalette.bgMid, minimalPalette.bgBottom),
@@ -611,8 +749,36 @@ internal object StoryCardRenderer {
                 canvas.drawRect(0f, 0f, w, h, paint)
                 return
             }
-            StoryBackdrop.MINIMAL_MESH,
-            StoryBackdrop.COVER_MESH -> {
+            StoryBackground.COVER -> {
+                canvas.drawColor(StoryMotionTimeline.BACKDROP_BASE_COLOR)
+                if (cover != null && cover.width > 0 && cover.height > 0) {
+                    drawCenterCroppedBitmap(canvas, cover, w, h, alpha = StoryMotionTimeline.BACKDROP_COVER_ALPHA)
+                }
+                return
+            }
+            StoryBackground.PHOTO -> {
+                canvas.drawColor(0xFF0B0707.toInt())
+                if (customBackground != null && !customBackground.isRecycled &&
+                    customBackground.width > 0 && customBackground.height > 0
+                ) {
+                    drawCenterCroppedBitmap(canvas, customBackground, w, h, alpha = 255)
+                    paint.shader = LinearGradient(
+                        0f, 0f, 0f, h,
+                        intArrayOf(0x73000000, 0x80000000.toInt(), 0x99000000.toInt()),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                    canvas.drawRect(0f, 0f, w, h, paint)
+                    return
+                }
+                paint.shader = RadialGradient(
+                    w * 0.5f, h * 0.36f, w * 0.88f,
+                    withAlpha(vividAccent, 64), withAlpha(vividAccent, 0),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(0f, 0f, w, h, paint)
+            }
+            StoryBackground.MESH -> {
                 canvas.drawColor(0xFF07050A.toInt())
                 val reach = max(w, h) * 0.75f
                 meshInts.forEachIndexed { i, color ->
@@ -634,7 +800,7 @@ internal object StoryCardRenderer {
                 )
                 canvas.drawRect(0f, 0f, w, h, paint)
             }
-            StoryBackdrop.DARK -> {
+            StoryBackground.DARK -> {
                 canvas.drawColor(0xFF0B0707.toInt())
                 paint.shader = RadialGradient(
                     w * 0.5f, h * 0.36f, w * 0.88f,
@@ -649,6 +815,30 @@ internal object StoryCardRenderer {
             alpha = 26
         }
         canvas.drawRect(0f, 0f, w, h, grainPaint)
+    }
+
+    private fun drawCenterCroppedBitmap(
+        canvas: Canvas,
+        source: Bitmap,
+        w: Float,
+        h: Float,
+        alpha: Int,
+    ) {
+        val dstRatio = w / h
+        val srcRatio = source.width.toFloat() / source.height.toFloat()
+        val srcRect = if (srcRatio > dstRatio) {
+            val cropW = (source.height * dstRatio).roundToInt().coerceIn(1, source.width)
+            val left = (source.width - cropW) / 2
+            Rect(left, 0, left + cropW, source.height)
+        } else {
+            val cropH = (source.width / dstRatio).roundToInt().coerceIn(1, source.height)
+            val top = (source.height - cropH) / 2
+            Rect(0, top, source.width, top + cropH)
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.alpha = alpha
+        }
+        canvas.drawBitmap(source, srcRect, RectF(0f, 0f, w, h), paint)
     }
 
     private fun drawMinimalBrandHeader(
@@ -694,6 +884,7 @@ internal object StoryCardRenderer {
         totalW: Float,
         totalH: Float,
         s: Float,
+        showLogo: Boolean,
     ) {
         val artSize = 406f * s
         val left = (totalW - artSize) / 2f
@@ -714,12 +905,15 @@ internal object StoryCardRenderer {
         val gapCoverToTitle = 34f * s
         val gapTitleToSubtitle = 18f * s
 
-        val blockH = headerH + gapHeaderToCover + artSize + gapCoverToTitle +
+        val headerBlockH = if (showLogo) headerH + gapHeaderToCover else 0f
+        val blockH = headerBlockH + artSize + gapCoverToTitle +
             titleLayout.height + gapTitleToSubtitle + subtitleLayout.height
         var y = (totalH - blockH) * 0.465f
 
-        drawMinimalBrandHeader(context, canvas, left, y, headerH, palette, semiBold, s)
-        y += headerH + gapHeaderToCover
+        if (showLogo) {
+            drawMinimalBrandHeader(context, canvas, left, y, headerH, palette, semiBold, s)
+            y += headerH + gapHeaderToCover
+        }
 
         drawCover(context, canvas, cover, left, y, artSize, 10f * s, s, drawBorder = false)
         y += artSize + gapCoverToTitle
@@ -743,6 +937,7 @@ internal object StoryCardRenderer {
         canvasWidth: Int,
         totalH: Float,
         s: Float,
+        showLogo: Boolean,
     ) {
         val colW = 740f * s
         val left = (canvasWidth - colW) / 2f
@@ -766,18 +961,28 @@ internal object StoryCardRenderer {
         val barW = 6f * s
         val barGap = 24f * s
         val quoteW = (contentW - barW - barGap).toInt().coerceAtLeast(1)
-        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, canvasWidth), Color.WHITE, -0.025f)
-        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
-        val lineGap = 18f * s
-        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
-
         val gapHeaderToTrack = 36f * s
         val gapTrackToQuote = 44f * s
-        val blockH = headerH + gapHeaderToTrack + trackRowH + gapTrackToQuote + quoteBlockH
-        var y = (totalH - blockH) * 0.47f
+        val headerBlockH = if (showLogo) headerH + gapHeaderToTrack else 0f
+        val maxQuoteH = (totalH - 240f * s - headerBlockH - trackRowH - gapTrackToQuote).coerceAtLeast(320f * s)
+        val (quoteLayouts, lineGap) = fitQuoteLayouts(
+            selectedLyrics = selectedLyrics,
+            extraBold = extraBold,
+            color = Color.WHITE,
+            quoteW = quoteW,
+            canvasWidth = canvasWidth,
+            s = s,
+            maxQuoteHeight = maxQuoteH,
+        )
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
 
-        drawMinimalBrandHeader(context, canvas, left, y, headerH, palette, semiBold, s)
-        y += headerH + gapHeaderToTrack
+        val blockH = headerBlockH + trackRowH + gapTrackToQuote + quoteBlockH
+        var y = ((totalH - blockH) * 0.47f).coerceAtLeast(96f * s)
+
+        if (showLogo) {
+            drawMinimalBrandHeader(context, canvas, left, y, headerH, palette, semiBold, s)
+            y += headerH + gapHeaderToTrack
+        }
 
         drawCover(context, canvas, cover, left, y + (trackRowH - thumbSize) / 2f, thumbSize, 10f * s, s, drawBorder = false)
         val textTop = y + (trackRowH - trackTextH) / 2f
@@ -812,6 +1017,7 @@ internal object StoryCardRenderer {
         contentW: Int,
         totalH: Float,
         s: Float,
+        showLogo: Boolean,
     ) {
         val artSize = cardW - cardPad * 2f
         val titleText = request.title.ifBlank { "Untitled" }
@@ -836,9 +1042,10 @@ internal object StoryCardRenderer {
         var contentH = artSize + gapArtToText + titleLayout.height
         if (artistLayout != null) contentH += gapTitleToArtist + artistLayout.height
         if (albumLayout != null) contentH += gapArtistToAlbum + albumLayout.height
-        contentH += gapTextToDivider + dividerToFooter + footerH
+        if (showLogo) contentH += gapTextToDivider + dividerToFooter + footerH
 
-        val cardH = (contentH + cardPad * 2f).coerceIn(920f * s, 1460f * s)
+        val minCardH = if (showLogo) 920f * s else 820f * s
+        val cardH = (contentH + cardPad * 2f).coerceIn(minCardH, 1460f * s)
         val cardTop = (totalH - cardH) / 2f
         val cardBottom = cardTop + cardH
         val cardRight = cardLeft + cardW
@@ -863,9 +1070,11 @@ internal object StoryCardRenderer {
             drawLayout(canvas, albumLayout, x, y)
         }
 
-        val dividerY = cardBottom - cardPad - footerH - dividerToFooter
-        drawDivider(canvas, x, cardRight - cardPad, dividerY, s)
-        drawFooter(context, canvas, x, cardRight - cardPad, dividerY + dividerToFooter, footerH, vividAccent, semiBold, medium, s, rightLabel = "Listening on Tarane")
+        if (showLogo) {
+            val dividerY = cardBottom - cardPad - footerH - dividerToFooter
+            drawDivider(canvas, x, cardRight - cardPad, dividerY, s)
+            drawFooter(context, canvas, x, cardRight - cardPad, dividerY + dividerToFooter, footerH, vividAccent, semiBold, medium, s, rightLabel = "Listening on Tarane")
+        }
     }
 
     private fun drawLyricsCard(
@@ -885,6 +1094,7 @@ internal object StoryCardRenderer {
         totalH: Float,
         canvasWidth: Int,
         s: Float,
+        showLogo: Boolean,
     ) {
         val thumbSize = 124f * s
         val headerGap = 28f * s
@@ -900,19 +1110,30 @@ internal object StoryCardRenderer {
         val barW = 7f * s
         val barGap = 28f * s
         val quoteW = (contentW - barW - barGap).toInt().coerceAtLeast(1)
-        val quotePaint = textPaint(extraBold, StoryFormatting.quoteFontPx(selectedLyrics, canvasWidth), INK, -0.025f)
-        val quoteLayouts = selectedLyrics.map { staticLayout(it, quotePaint, quoteW, maxLines = 3, lineSpacingMult = 1.15f) }
-        val lineGap = 18f * s
-        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
 
         val gapHeaderToDivider = 36f * s
         val gapDividerToQuote = 44f * s
         val gapQuoteToDivider = 48f * s
         val dividerToFooter = 34f * s
         val footerH = 48f * s
+        val footerReserve = if (showLogo) gapQuoteToDivider + dividerToFooter + footerH else 0f
+        val maxQuoteH = (1480f * s - cardPad * 2f - headerH - gapHeaderToDivider - gapDividerToQuote - footerReserve)
+            .coerceAtLeast(240f * s)
+        val (quoteLayouts, lineGap) = fitQuoteLayouts(
+            selectedLyrics = selectedLyrics,
+            extraBold = extraBold,
+            color = INK,
+            quoteW = quoteW,
+            canvasWidth = canvasWidth,
+            s = s,
+            maxQuoteHeight = maxQuoteH,
+        )
+        val quoteBlockH = quoteLayouts.sumOf { it.height } + lineGap * (quoteLayouts.size - 1).coerceAtLeast(0)
 
-        val contentH = headerH + gapHeaderToDivider + gapDividerToQuote + quoteBlockH + gapQuoteToDivider + dividerToFooter + footerH
-        val cardH = (contentH + cardPad * 2f).coerceIn(760f * s, 1480f * s)
+        var contentH = headerH + gapHeaderToDivider + gapDividerToQuote + quoteBlockH
+        if (showLogo) contentH += gapQuoteToDivider + dividerToFooter + footerH
+        val minCardH = if (showLogo) 760f * s else 620f * s
+        val cardH = (contentH + cardPad * 2f).coerceIn(minCardH, 1480f * s)
         val cardTop = (totalH - cardH) / 2f
         val cardBottom = cardTop + cardH
         val cardRight = cardLeft + cardW
@@ -946,9 +1167,11 @@ internal object StoryCardRenderer {
             if (idx < quoteLayouts.lastIndex) lineY += lineGap
         }
 
-        val footerDividerY = cardBottom - cardPad - footerH - dividerToFooter
-        drawDivider(canvas, x, cardRight - cardPad, footerDividerY, s)
-        drawFooter(context, canvas, x, cardRight - cardPad, footerDividerY + dividerToFooter, footerH, vividAccent, semiBold, medium, s, rightLabel = "Lyrics")
+        if (showLogo) {
+            val footerDividerY = cardBottom - cardPad - footerH - dividerToFooter
+            drawDivider(canvas, x, cardRight - cardPad, footerDividerY, s)
+            drawFooter(context, canvas, x, cardRight - cardPad, footerDividerY + dividerToFooter, footerH, vividAccent, semiBold, medium, s, rightLabel = "Lyrics")
+        }
     }
 
     private fun drawGlassCard(
@@ -1119,6 +1342,34 @@ internal object StoryCardRenderer {
             lineTo(left, top + p)
             cubicTo(left, top + p - c, left + p - c, top, left + p, top)
             close()
+        }
+    }
+
+    private fun fitQuoteLayouts(
+        selectedLyrics: List<String>,
+        extraBold: Typeface,
+        color: Int,
+        quoteW: Int,
+        canvasWidth: Int,
+        s: Float,
+        maxQuoteHeight: Float,
+    ): Pair<List<StaticLayout>, Float> {
+        var fontPx = StoryFormatting.quoteFontPx(selectedLyrics, canvasWidth)
+        val minFontPx = 18f * s
+        val maxLinesPerLyric = if (selectedLyrics.size > 6) 2 else 3
+        var lineGap = (if (selectedLyrics.size > 6) 12f else 18f) * s
+
+        while (true) {
+            val paint = textPaint(extraBold, fontPx, color, -0.025f)
+            val layouts = selectedLyrics.map {
+                staticLayout(it, paint, quoteW, maxLines = maxLinesPerLyric, lineSpacingMult = 1.15f)
+            }
+            val totalH = layouts.sumOf { it.height } + lineGap * (layouts.size - 1).coerceAtLeast(0)
+            if (totalH <= maxQuoteHeight || fontPx <= minFontPx) {
+                return layouts to lineGap
+            }
+            fontPx = (fontPx * 0.88f).coerceAtLeast(minFontPx)
+            lineGap = (lineGap * 0.9f).coerceAtLeast(8f * s)
         }
     }
 

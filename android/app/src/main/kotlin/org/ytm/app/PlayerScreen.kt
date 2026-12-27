@@ -727,7 +727,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         togglePlay = model::toggle,
                         addOns = lyricAddOns,
                         card = { cardLine = it },
-                        onShareStory = { line -> model.shareCurrentStory(initialLyricLine = line) },
+                        onShareStory = { lineIndex -> model.shareCurrentStory(initialRawLyricIndex = lineIndex) },
                     ) {
                         position = it
                         model.seek(it)
@@ -865,7 +865,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         togglePlay = model::toggle,
                         addOns = lyricAddOns,
                         card = { cardLine = it },
-                        onShareStory = { line -> model.shareCurrentStory(initialLyricLine = line) },
+                        onShareStory = { lineIndex -> model.shareCurrentStory(initialRawLyricIndex = lineIndex) },
                     ) {
                         position = it
                         model.seek(it)

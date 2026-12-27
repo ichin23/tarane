@@ -3,8 +3,12 @@ package org.ytm.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,22 +40,34 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,6 +80,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -71,18 +89,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.ytm.app.core.Dimens
+import org.ytm.app.core.FeedbackMessage
 import org.ytm.app.core.GlassChip
 import org.ytm.app.core.Links
 import org.ytm.app.core.LocalGlass
 import org.ytm.app.core.PillSegmentedControl
 import org.ytm.app.core.Shapes
 import org.ytm.app.core.glassFill
+import java.io.File
+import java.util.Locale
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 private enum class BusyAction {
     INSTAGRAM,
@@ -117,6 +143,36 @@ internal fun StoryShareSheet(
     var coverLoaded by remember(request.coverUrl) { mutableStateOf(false) }
     var previews by remember { mutableStateOf<Map<StoryBackdrop, Bitmap>>(emptyMap()) }
     var busyAction by remember { mutableStateOf<BusyAction?>(null) }
+    var encodeProgress by remember { mutableStateOf<Float?>(null) }
+    var selectedBackground by remember(request) { mutableStateOf<StoryBackground?>(null) }
+    var customBgUri by remember(request) { mutableStateOf<Uri?>(null) }
+    var loadedCustomBg by remember(request) { mutableStateOf<Pair<Uri, Bitmap?>?>(null) }
+    val customBgBitmap = loadedCustomBg?.takeIf { it.first == customBgUri }?.second
+    var showLogo by remember(request) { mutableStateOf(false) }
+    var videoDurationSec by remember(request) { mutableIntStateOf(StoryMotionTimeline.DEFAULT_DURATION_SEC) }
+    var motionReplayToken by remember { mutableIntStateOf(0) }
+
+    val sheetSnackbars = remember { SnackbarHostState() }
+    val accessibility = LocalAccessibilityManager.current
+    val sheetMessages = remember { MutableSharedFlow<FeedbackMessage>(extraBufferCapacity = 4) }
+    LaunchedEffect(sheetMessages, sheetSnackbars, accessibility) {
+        sheetMessages.collectLatest { msg ->
+            sheetSnackbars.showFeedback(msg, accessibility)
+        }
+    }
+    fun showSheetMessage(text: String) {
+        sheetMessages.tryEmit(FeedbackMessage(text))
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            customBgUri = uri
+            selectedBackground = StoryBackground.PHOTO
+        }
+    }
+
+    val activeBackground = selectedBackground ?: activeStyle.defaultBackground
+    fun backgroundFor(style: StoryBackdrop): StoryBackground = selectedBackground ?: style.defaultBackground
 
     val selectedLines = remember(selection, request.lyricLines) {
         val range = selection ?: return@remember emptyList()
@@ -129,8 +185,27 @@ internal fun StoryShareSheet(
         coverLoaded = true
     }
 
-    LaunchedEffect(request, coverLoaded, coverBitmap, mode, selectedLines) {
-        val current = styles[pagerState.currentPage]
+    LaunchedEffect(customBgUri) {
+        val uri = customBgUri
+        loadedCustomBg = if (uri == null) {
+            null
+        } else {
+            uri to StoryCardRenderer.loadBackgroundPhoto(context, uri)
+        }
+    }
+
+    suspend fun resolveCustomBackground(bg: StoryBackground, uri: Uri?): Bitmap? {
+        if (bg != StoryBackground.PHOTO || uri == null) return null
+        val cached = loadedCustomBg
+        if (cached != null && cached.first == uri) return cached.second
+        return StoryCardRenderer.loadBackgroundPhoto(context, uri).also { decoded ->
+            if (customBgUri == uri) loadedCustomBg = uri to decoded
+        }
+    }
+
+    LaunchedEffect(request, coverLoaded, coverBitmap, customBgBitmap, mode, selectedLines, selectedBackground, showLogo) {
+        val staticStyles = styles.filterNot { it.isVideo }
+        val current = styles[pagerState.currentPage].takeUnless { it.isVideo } ?: staticStyles.first()
         val first = StoryCardRenderer.render(
             context = context,
             request = request,
@@ -138,13 +213,16 @@ internal fun StoryShareSheet(
             mode = mode,
             backdrop = current,
             selectedLyrics = selectedLines,
+            background = backgroundFor(current),
+            customBackground = customBgBitmap,
+            showLogo = showLogo,
             width = StoryCardRenderer.PREVIEW_WIDTH,
             height = StoryCardRenderer.PREVIEW_HEIGHT,
         )
         previews = previews + (current to first)
 
         val rest = coroutineScope {
-            styles.filter { it != current }.map { style ->
+            staticStyles.filter { it != current }.map { style ->
                 async {
                     style to StoryCardRenderer.render(
                         context = context,
@@ -153,6 +231,9 @@ internal fun StoryShareSheet(
                         mode = mode,
                         backdrop = style,
                         selectedLyrics = selectedLines,
+                        background = backgroundFor(style),
+                        customBackground = customBgBitmap,
+                        showLogo = showLogo,
                         width = StoryCardRenderer.PREVIEW_WIDTH,
                         height = StoryCardRenderer.PREVIEW_HEIGHT,
                     )
@@ -165,19 +246,29 @@ internal fun StoryShareSheet(
         }
     }
 
-    fun exportAndRun(target: BusyAction, action: suspend (Bitmap) -> Unit) {
+    fun exportImageAndRun(target: BusyAction, action: suspend (Bitmap) -> Unit) {
         if (busyAction != null) return
+        val style = activeStyle
+        val bg = activeBackground
+        val bgUri = customBgUri
+        val exportMode = mode
+        val exportLyrics = selectedLines
+        val exportShowLogo = showLogo
         busyAction = target
         scope.launch {
             try {
                 val cover = if (coverLoaded) coverBitmap else StoryCardRenderer.loadCover(context, request.coverUrl)
+                val bgPhoto = resolveCustomBackground(bg, bgUri)
                 val full = StoryCardRenderer.render(
                     context = context,
                     request = request,
                     cover = cover,
-                    mode = mode,
-                    backdrop = activeStyle,
-                    selectedLyrics = selectedLines,
+                    mode = exportMode,
+                    backdrop = style,
+                    selectedLyrics = exportLyrics,
+                    background = bg,
+                    customBackground = bgPhoto,
+                    showLogo = exportShowLogo,
                     width = StoryCardRenderer.WIDTH,
                     height = StoryCardRenderer.HEIGHT,
                 )
@@ -185,26 +276,79 @@ internal fun StoryShareSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                onMessage("Could not prepare share image.")
+                showSheetMessage("Could not prepare share image.")
             } finally {
                 busyAction = null
             }
         }
     }
 
-    fun exportInstagram() {
+    fun exportVideoAndRun(target: BusyAction, action: suspend (File) -> Unit) {
         if (busyAction != null) return
+        val bg = activeBackground
+        val bgUri = customBgUri
+        val exportShowLogo = showLogo
+        val exportDurationSec = videoDurationSec
+        busyAction = target
+        encodeProgress = 0f
+        scope.launch {
+            try {
+                val cover = if (coverLoaded) coverBitmap else StoryCardRenderer.loadCover(context, request.coverUrl)
+                val bgPhoto = resolveCustomBackground(bg, bgUri)
+                val durationMs = StoryMotionTimeline.durationMs(exportDurationSec)
+                val videoFile = StoryVideoEncoder.encodeToCache(
+                    context = context,
+                    request = request,
+                    cover = cover,
+                    background = bg,
+                    customBackground = bgPhoto,
+                    showLogo = exportShowLogo,
+                    durationMs = durationMs,
+                    onProgress = { progress -> encodeProgress = progress },
+                )
+                action(videoFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showSheetMessage("Could not render share video.")
+            } finally {
+                encodeProgress = null
+                busyAction = null
+            }
+        }
+    }
+
+    fun exportInstagram() {
+        if (activeStyle.isVideo) {
+            exportVideoAndRun(BusyAction.INSTAGRAM) { videoFile ->
+                val uri = StoryShare.fileUri(context, videoFile)
+                if (StoryShare.openInstagramStoryVideo(context, uri)) close()
+                else showSheetMessage("Could not open Instagram Stories.")
+            }
+            return
+        }
+        if (busyAction != null) return
+        val style = activeStyle
+        val bg = activeBackground
+        val bgUri = customBgUri
+        val exportMode = mode
+        val exportLyrics = selectedLines
+        val exportShowLogo = showLogo
         busyAction = BusyAction.INSTAGRAM
         scope.launch {
             try {
                 val cover = if (coverLoaded) coverBitmap else StoryCardRenderer.loadCover(context, request.coverUrl)
+                val bgPhoto = resolveCustomBackground(bg, bgUri)
                 val assets = StoryCardRenderer.renderForInstagram(
                     context = context,
                     request = request,
                     cover = cover,
-                    mode = mode,
-                    backdrop = activeStyle,
-                    selectedLyrics = selectedLines,
+                    mode = exportMode,
+                    backdrop = style,
+                    selectedLyrics = exportLyrics,
+                    background = bg,
+                    customBackground = bgPhoto,
+                    showLogo = exportShowLogo,
                 )
                 val (stickerUri, backgroundUri) = StoryShare.writeInstagramAssets(context, assets)
                 if (StoryShare.openInstagramStory(
@@ -217,30 +361,43 @@ internal fun StoryShareSheet(
                 ) {
                     close()
                 } else {
-                    onMessage("Could not open Instagram Stories.")
+                    showSheetMessage("Could not open Instagram Stories.")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                onMessage("Could not prepare share image.")
+                showSheetMessage("Could not prepare share image.")
             } finally {
                 busyAction = null
             }
         }
     }
 
-    fun saveStory() = exportAndRun(BusyAction.SAVE) { full ->
-        if (StoryShare.saveToGallery(context, full, request.title)) {
-            onMessage("Saved to Pictures/Tarane.")
-            close()
+    fun saveStory() {
+        if (activeStyle.isVideo) {
+            exportVideoAndRun(BusyAction.SAVE) { videoFile ->
+                if (StoryShare.saveVideoToGallery(context, videoFile, request.title)) {
+                    onMessage("Saved to Movies/Tarane.")
+                    close()
+                } else {
+                    showSheetMessage("Could not save share video.")
+                }
+            }
         } else {
-            onMessage("Could not save share image.")
+            exportImageAndRun(BusyAction.SAVE) { full ->
+                if (StoryShare.saveToGallery(context, full, request.title)) {
+                    onMessage("Saved to Pictures/Tarane.")
+                    close()
+                } else {
+                    showSheetMessage("Could not save share image.")
+                }
+            }
         }
     }
 
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) saveStory()
-        else onMessage("Storage permission is required to save images on this Android version.")
+        else showSheetMessage("Storage permission is required to save media on this Android version.")
     }
 
     val subtitle = remember(request.title, request.artist) {
@@ -254,12 +411,12 @@ internal fun StoryShareSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = glass.raised,
         contentColor = glass.ink,
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp).size(36.dp, 4.dp).background(glass.hairlineStrong, CircleShape))
-        },
+        dragHandle = null,
     ) {
+        Box(Modifier.fillMaxWidth()) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier
+                .fillMaxWidth()
                 .drawBehind {
                     drawRect(
                         Brush.radialGradient(
@@ -268,10 +425,28 @@ internal fun StoryShareSheet(
                             radius = size.width * 0.8f,
                         ),
                     )
-                }
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                },
         ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(36.dp, 4.dp)
+                        .background(glass.hairlineStrong, CircleShape),
+                )
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             Column(
                 Modifier.padding(horizontal = Dimens.gutter),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -305,7 +480,6 @@ internal fun StoryShareSheet(
                     val scale = 1f - 0.10f * pageOffset
                     val alpha = 1f - 0.32f * pageOffset
                     val isSelected = page == pagerState.currentPage
-                    val frame = previews[style]
 
                     Box(
                         Modifier
@@ -323,20 +497,39 @@ internal fun StoryShareSheet(
                                 color = if (isSelected) glass.glow.copy(alpha = 0.55f) else glass.hairline,
                                 shape = Shapes.card,
                             )
-                            .clickable(enabled = !isSelected) {
-                                scope.launch { pagerState.animateScrollToPage(page) }
+                            .clickable {
+                                if (!isSelected) {
+                                    scope.launch { pagerState.animateScrollToPage(page) }
+                                } else if (style.isVideo) {
+                                    motionReplayToken++
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (frame != null) {
-                            Image(
-                                bitmap = frame.asImageBitmap(),
-                                contentDescription = "${style.label} share card preview",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+                        if (style.isVideo) {
+                            VinylMotionPreview(
+                                request = request,
+                                cover = coverBitmap,
+                                coverLoaded = coverLoaded,
+                                background = backgroundFor(style),
+                                customBackground = customBgBitmap,
+                                showLogo = showLogo,
+                                durationSec = videoDurationSec,
+                                active = isSelected,
+                                replayToken = motionReplayToken,
                             )
                         } else {
-                            CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp, color = glass.glow)
+                            val frame = previews[style]
+                            if (frame != null) {
+                                Image(
+                                    bitmap = frame.asImageBitmap(),
+                                    contentDescription = "${style.label} share card preview",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp, color = glass.glow)
+                            }
                         }
                     }
                 }
@@ -356,17 +549,39 @@ internal fun StoryShareSheet(
                 }
             }
 
-            if (hasLyrics) {
+            StoryAppearanceControls(
+                background = activeBackground,
+                showLogo = showLogo,
+                enabled = busyAction == null,
+                onBackgroundChange = { bg ->
+                    if (bg == StoryBackground.PHOTO) {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    } else {
+                        selectedBackground = bg
+                    }
+                },
+                onShowLogoChange = { showLogo = it },
+            )
+
+            if (activeStyle.isVideo) {
+                VideoDurationControl(
+                    durationSec = videoDurationSec,
+                    enabled = busyAction == null,
+                    onDurationChange = { seconds ->
+                        videoDurationSec = StoryMotionTimeline.clampDurationSec(seconds)
+                    },
+                )
+            } else if (hasLyrics) {
                 PillSegmentedControl(
                     options = StoryMode.entries.map { it.label },
                     selected = mode.ordinal,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.gutter),
                 ) { index ->
-                    mode = StoryMode.entries[index]
+                    if (busyAction == null) mode = StoryMode.entries[index]
                 }
             }
 
-            if (mode == StoryMode.LYRICS && hasLyrics) {
+            if (!activeStyle.isVideo && mode == StoryMode.LYRICS && hasLyrics) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = Dimens.gutter)
                         .glassFill(Shapes.card).padding(12.dp),
@@ -398,13 +613,43 @@ internal fun StoryShareSheet(
                                                 .border(1.dp, glass.glow.copy(alpha = 0.45f), Shapes.small)
                                         } else Modifier,
                                     )
-                                    .clickable {
+                                    .clickable(enabled = busyAction == null) {
                                         selection = LyricSelection.toggle(selection, index, request.lyricLines.size)
                                     }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                             )
                         }
                     }
+                }
+            }
+
+            encodeProgress?.let { progress ->
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = Dimens.gutter),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Rendering video…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = glass.inkDim,
+                        )
+                        Text(
+                            "${(progress * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = glass.ink,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = glass.glow,
+                        trackColor = glass.fillStrong,
+                    )
                 }
             }
 
@@ -449,10 +694,18 @@ internal fun StoryShareSheet(
                         loading = busyAction == BusyAction.WHATSAPP,
                         enabled = busyAction == null,
                     ) {
-                        exportAndRun(BusyAction.WHATSAPP) { full ->
-                            val uri = StoryShare.writeCachePng(context, full)
-                            if (StoryShare.openWhatsApp(context, waPkg, uri, caption)) close()
-                            else onMessage("Could not open WhatsApp.")
+                        if (activeStyle.isVideo) {
+                            exportVideoAndRun(BusyAction.WHATSAPP) { videoFile ->
+                                val uri = StoryShare.fileUri(context, videoFile)
+                                if (StoryShare.openWhatsAppVideo(context, waPkg, uri, caption)) close()
+                                else showSheetMessage("Could not open WhatsApp.")
+                            }
+                        } else {
+                            exportImageAndRun(BusyAction.WHATSAPP) { full ->
+                                val uri = StoryShare.writeCachePng(context, full)
+                                if (StoryShare.openWhatsApp(context, waPkg, uri, caption)) close()
+                                else showSheetMessage("Could not open WhatsApp.")
+                            }
                         }
                     }
                 }
@@ -490,11 +743,299 @@ internal fun StoryShareSheet(
                     loading = busyAction == BusyAction.MORE,
                     enabled = busyAction == null,
                 ) {
-                    exportAndRun(BusyAction.MORE) { full ->
-                        val uri = StoryShare.writeCachePng(context, full)
-                        StoryShare.openSystemChooser(context, uri, request.title, caption)
-                        close()
+                    if (activeStyle.isVideo) {
+                        exportVideoAndRun(BusyAction.MORE) { videoFile ->
+                            val uri = StoryShare.fileUri(context, videoFile)
+                            StoryShare.openSystemChooserVideo(context, uri, request.title, caption)
+                            close()
+                        }
+                    } else {
+                        exportImageAndRun(BusyAction.MORE) { full ->
+                            val uri = StoryShare.writeCachePng(context, full)
+                            StoryShare.openSystemChooser(context, uri, request.title, caption)
+                            close()
+                        }
                     }
+                }
+            }
+            }
+        }
+        SnackbarHost(
+            hostState = sheetSnackbars,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(12.dp),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                shape = Shapes.small,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                actionColor = MaterialTheme.colorScheme.primary,
+            )
+        }
+        }
+    }
+}
+
+@Composable
+private fun StoryAppearanceControls(
+    background: StoryBackground,
+    showLogo: Boolean,
+    enabled: Boolean,
+    onBackgroundChange: (StoryBackground) -> Unit,
+    onShowLogoChange: (Boolean) -> Unit,
+) {
+    val glass = LocalGlass.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.gutter)
+            .glassFill(Shapes.card)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Background",
+                style = MaterialTheme.typography.labelLarge,
+                color = glass.ink,
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StoryBackground.entries.forEach { bg ->
+                    GlassChip(bg.label, selected = background == bg) {
+                        if (enabled) onBackgroundChange(bg)
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = glass.hairline)
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(Shapes.small)
+                .clickable(enabled = enabled) { onShowLogoChange(!showLogo) },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "Show logo",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = glass.ink,
+                )
+                Text(
+                    "Include Tarane watermark",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = glass.inkDim,
+                )
+            }
+            Switch(
+                checked = showLogo,
+                onCheckedChange = { if (enabled) onShowLogoChange(it) },
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = glass.ink,
+                    checkedTrackColor = glass.glow.copy(alpha = 0.65f),
+                    uncheckedThumbColor = glass.inkDim,
+                    uncheckedTrackColor = glass.fillStrong,
+                    uncheckedBorderColor = glass.hairlineStrong,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VinylMotionPreview(
+    request: StoryRequest,
+    cover: Bitmap?,
+    coverLoaded: Boolean,
+    background: StoryBackground,
+    customBackground: Bitmap?,
+    showLogo: Boolean,
+    durationSec: Int,
+    active: Boolean,
+    replayToken: Int,
+) {
+    val context = LocalContext.current
+    val glass = LocalGlass.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+
+    var scene by remember { mutableStateOf<StoryMotionScene?>(null) }
+    val buffers = remember {
+        Array(2) {
+            Bitmap.createBitmap(
+                StoryCardRenderer.PREVIEW_WIDTH,
+                StoryCardRenderer.PREVIEW_HEIGHT,
+                Bitmap.Config.ARGB_8888,
+            )
+        }
+    }
+    val canvases = remember(buffers) { Array(2) { Canvas(buffers[it]) } }
+    var displayedIndex by remember { mutableIntStateOf(-1) }
+    var timeMs by remember { mutableFloatStateOf(StoryMotionTimeline.INTRO_END_MS) }
+    var frameVersion by remember { mutableIntStateOf(0) }
+
+    fun renderFrame(targetScene: StoryMotionScene, targetMs: Float) {
+        val nextIdx = if (displayedIndex == 0) 1 else 0
+        targetScene.drawFrame(canvases[nextIdx], targetMs)
+        timeMs = targetMs
+        displayedIndex = nextIdx
+        frameVersion++
+    }
+
+    LaunchedEffect(request, coverLoaded, cover, background, customBackground, showLogo) {
+        val next = withContext(Dispatchers.Default) {
+            StoryMotionScene.create(
+                context = context,
+                request = request,
+                cover = cover,
+                background = background,
+                customBackground = customBackground,
+                showLogo = showLogo,
+                width = StoryCardRenderer.PREVIEW_WIDTH,
+                height = StoryCardRenderer.PREVIEW_HEIGHT,
+            )
+        }
+        scene = next
+    }
+
+    LaunchedEffect(scene, active, durationSec, replayToken, reducedMotion) {
+        val currentScene = scene ?: return@LaunchedEffect
+        val totalDurationMs = StoryMotionTimeline.durationMs(durationSec).toFloat()
+        if (!active || reducedMotion) {
+            renderFrame(currentScene, StoryMotionTimeline.INTRO_END_MS)
+            return@LaunchedEffect
+        }
+
+        var startNanos = -1L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos < 0L) startNanos = frameNanos
+                val elapsedMs = ((frameNanos - startNanos) / 1_000_000.0).toFloat()
+                renderFrame(currentScene, elapsedMs % totalDurationMs)
+            }
+        }
+    }
+
+    if (displayedIndex >= 0 && scene != null) {
+        val bmp = buffers[displayedIndex]
+        Box(Modifier.fillMaxSize()) {
+            val imageBitmap = remember(bmp, frameVersion) { bmp.asImageBitmap() }
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = "Vinyl motion story preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Row(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Replay,
+                    contentDescription = "Tap preview to replay",
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(12.dp),
+                )
+                val badge = if (active && !reducedMotion) {
+                    String.format(Locale.US, "%.1fs / %ds", timeMs / 1000f, durationSec)
+                } else {
+                    "${durationSec}s"
+                }
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
+        }
+    } else {
+        CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp, color = glass.glow)
+    }
+}
+
+@Composable
+private fun VideoDurationControl(
+    durationSec: Int,
+    enabled: Boolean,
+    onDurationChange: (Int) -> Unit,
+) {
+    val glass = LocalGlass.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.gutter)
+            .glassFill(Shapes.card)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    "Video duration",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = glass.ink,
+                )
+                Text(
+                    "Intro 3.2s · static hold after",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = glass.inkDim,
+                )
+            }
+            Text(
+                "${durationSec}s",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = glass.ink,
+            )
+        }
+
+        Slider(
+            value = durationSec.toFloat(),
+            onValueChange = { onDurationChange(it.roundToInt()) },
+            valueRange = StoryMotionTimeline.MIN_DURATION_SEC.toFloat()..StoryMotionTimeline.MAX_DURATION_SEC.toFloat(),
+            steps = StoryMotionTimeline.MAX_DURATION_SEC - StoryMotionTimeline.MIN_DURATION_SEC - 1,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = glass.ink,
+                activeTrackColor = glass.glow,
+                inactiveTrackColor = glass.fillStrong,
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StoryMotionTimeline.DURATION_PRESETS_SEC.forEach { preset ->
+                GlassChip("${preset}s", selected = durationSec == preset) {
+                    if (enabled) onDurationChange(preset)
                 }
             }
         }
