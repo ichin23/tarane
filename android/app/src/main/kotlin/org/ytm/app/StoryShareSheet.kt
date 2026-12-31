@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +35,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Snackbar
@@ -59,13 +61,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -76,16 +79,31 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
@@ -106,9 +124,13 @@ import org.ytm.app.core.PillSegmentedControl
 import org.ytm.app.core.Shapes
 import org.ytm.app.core.glassFill
 import java.io.File
-import java.util.Locale
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
+
+private const val MOTION_PREVIEW_WIDTH = 360
+private const val MOTION_PREVIEW_HEIGHT = 640
+private const val MOTION_PREVIEW_FRAME_NS = 33_333_333L // 30 fps matching video export
 
 private enum class BusyAction {
     INSTAGRAM,
@@ -204,45 +226,54 @@ internal fun StoryShareSheet(
     }
 
     LaunchedEffect(request, coverLoaded, coverBitmap, customBgBitmap, mode, selectedLines, selectedBackground, showLogo) {
+        if (!coverLoaded && !request.coverUrl.isNullOrBlank()) return@LaunchedEffect
         val staticStyles = styles.filterNot { it.isVideo }
         val current = styles[pagerState.currentPage].takeUnless { it.isVideo } ?: staticStyles.first()
-        val first = StoryCardRenderer.render(
-            context = context,
-            request = request,
-            cover = coverBitmap,
-            mode = mode,
-            backdrop = current,
-            selectedLyrics = selectedLines,
-            background = backgroundFor(current),
-            customBackground = customBgBitmap,
-            showLogo = showLogo,
-            width = StoryCardRenderer.PREVIEW_WIDTH,
-            height = StoryCardRenderer.PREVIEW_HEIGHT,
-        )
-        previews = previews + (current to first)
+        try {
+            val first = StoryCardRenderer.render(
+                context = context,
+                request = request,
+                cover = coverBitmap,
+                mode = mode,
+                backdrop = current,
+                selectedLyrics = selectedLines,
+                background = backgroundFor(current),
+                customBackground = customBgBitmap,
+                showLogo = showLogo,
+                width = StoryCardRenderer.PREVIEW_WIDTH,
+                height = StoryCardRenderer.PREVIEW_HEIGHT,
+            )
+            previews = previews + (current to first)
 
-        val rest = coroutineScope {
-            staticStyles.filter { it != current }.map { style ->
-                async {
-                    style to StoryCardRenderer.render(
-                        context = context,
-                        request = request,
-                        cover = coverBitmap,
-                        mode = mode,
-                        backdrop = style,
-                        selectedLyrics = selectedLines,
-                        background = backgroundFor(style),
-                        customBackground = customBgBitmap,
-                        showLogo = showLogo,
-                        width = StoryCardRenderer.PREVIEW_WIDTH,
-                        height = StoryCardRenderer.PREVIEW_HEIGHT,
-                    )
-                }
-            }.awaitAll()
-        }
-        previews = buildMap {
-            put(current, first)
-            rest.forEach { (style, bmp) -> put(style, bmp) }
+            val rest = coroutineScope {
+                staticStyles.filter { it != current }.map { style ->
+                    async {
+                        style to StoryCardRenderer.render(
+                            context = context,
+                            request = request,
+                            cover = coverBitmap,
+                            mode = mode,
+                            backdrop = style,
+                            selectedLyrics = selectedLines,
+                            background = backgroundFor(style),
+                            customBackground = customBgBitmap,
+                            showLogo = showLogo,
+                            width = StoryCardRenderer.PREVIEW_WIDTH,
+                            height = StoryCardRenderer.PREVIEW_HEIGHT,
+                        )
+                    }
+                }.awaitAll()
+            }
+            previews = buildMap {
+                put(current, first)
+                rest.forEach { (style, bmp) -> put(style, bmp) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            showSheetMessage("Could not render preview.")
+        } catch (_: OutOfMemoryError) {
+            showSheetMessage("Could not render preview.")
         }
     }
 
@@ -272,10 +303,16 @@ internal fun StoryShareSheet(
                     width = StoryCardRenderer.WIDTH,
                     height = StoryCardRenderer.HEIGHT,
                 )
-                action(full)
+                try {
+                    action(full)
+                } finally {
+                    full.recycle()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                showSheetMessage("Could not prepare share image.")
+            } catch (_: OutOfMemoryError) {
                 showSheetMessage("Could not prepare share image.")
             } finally {
                 busyAction = null
@@ -310,6 +347,8 @@ internal fun StoryShareSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                showSheetMessage("Could not render share video.")
+            } catch (_: OutOfMemoryError) {
                 showSheetMessage("Could not render share video.")
             } finally {
                 encodeProgress = null
@@ -350,7 +389,12 @@ internal fun StoryShareSheet(
                     customBackground = bgPhoto,
                     showLogo = exportShowLogo,
                 )
-                val (stickerUri, backgroundUri) = StoryShare.writeInstagramAssets(context, assets)
+                val (stickerUri, backgroundUri) = try {
+                    StoryShare.writeInstagramAssets(context, assets)
+                } finally {
+                    assets.sticker.recycle()
+                    assets.background?.recycle()
+                }
                 if (StoryShare.openInstagramStory(
                         context = context,
                         stickerUri = stickerUri,
@@ -366,6 +410,8 @@ internal fun StoryShareSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                showSheetMessage("Could not prepare share image.")
+            } catch (_: OutOfMemoryError) {
                 showSheetMessage("Could not prepare share image.")
             } finally {
                 busyAction = null
@@ -406,14 +452,55 @@ internal fun StoryShareSheet(
     val caption = remember(request) { StoryFormatting.caption(request.title, request.artist, request.videoId) }
     val link = remember(request.videoId) { Links.song(request.videoId) }
 
+    val isBusy by rememberUpdatedState(busyAction != null)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { !isBusy || it != SheetValue.Hidden },
+    )
+    val scrollState = rememberScrollState()
+    val sheetScrollGuard = remember(scrollState) {
+        object : NestedScrollConnection {
+            var startedScrolled = false
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && scrollState.value > 0) {
+                    startedScrolled = true
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // Absorb overscroll when scrolling back to the top so a scroll-up never drags the sheet shut.
+                if (available.y > 0f && (startedScrolled || source != NestedScrollSource.UserInput)) {
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val wasScrolled = startedScrolled
+                startedScrolled = false
+                // Only absorb downward fling velocity when the gesture started scrolled down, so
+                // scrolling back to the top doesn't dismiss, while swiping down from the top closes normally.
+                return if (wasScrolled && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+            }
+        }
+    }
+
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.88f).dp
+
     ModalBottomSheet(
-        onDismissRequest = close,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = { if (busyAction == null) close() },
+        sheetState = sheetState,
         containerColor = glass.raised,
         contentColor = glass.ink,
         dragHandle = null,
     ) {
-        Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight),
+        ) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -442,13 +529,8 @@ internal fun StoryShareSheet(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-            Column(
-                Modifier.padding(horizontal = Dimens.gutter),
+                    .padding(horizontal = Dimens.gutter)
+                    .padding(bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text("Share", style = MaterialTheme.typography.titleLarge, color = glass.ink)
@@ -462,6 +544,25 @@ internal fun StoryShareSheet(
                     )
                 }
             }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .pointerInput(scrollState, sheetScrollGuard) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.changedToDownIgnoreConsumed() }) {
+                                    sheetScrollGuard.startedScrolled = scrollState.value > 0
+                                }
+                            }
+                        }
+                    }
+                    .nestedScroll(sheetScrollGuard)
+                    .verticalScroll(state = scrollState, overscrollEffect = null)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
 
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val cardHeight = 296.dp
@@ -472,13 +573,10 @@ internal fun StoryShareSheet(
                     pageSize = PageSize.Fixed(cardWidth),
                     contentPadding = PaddingValues(horizontal = sidePadding),
                     pageSpacing = 14.dp,
+                    beyondViewportPageCount = styles.size - 1,
                     modifier = Modifier.fillMaxWidth(),
                 ) { page ->
                     val style = styles[page]
-                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                        .absoluteValue.coerceIn(0f, 1f)
-                    val scale = 1f - 0.10f * pageOffset
-                    val alpha = 1f - 0.32f * pageOffset
                     val isSelected = page == pagerState.currentPage
 
                     Box(
@@ -486,9 +584,12 @@ internal fun StoryShareSheet(
                             .height(cardHeight)
                             .aspectRatio(9f / 16f)
                             .graphicsLayer {
+                                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                                    .absoluteValue.coerceIn(0f, 1f)
+                                val scale = 1f - 0.10f * pageOffset
                                 scaleX = scale
                                 scaleY = scale
-                                this.alpha = alpha
+                                alpha = 1f - 0.32f * pageOffset
                             }
                             .clip(Shapes.card)
                             .background(glass.fill)
@@ -497,13 +598,21 @@ internal fun StoryShareSheet(
                                 color = if (isSelected) glass.glow.copy(alpha = 0.55f) else glass.hairline,
                                 shape = Shapes.card,
                             )
-                            .clickable {
-                                if (!isSelected) {
-                                    scope.launch { pagerState.animateScrollToPage(page) }
-                                } else if (style.isVideo) {
-                                    motionReplayToken++
-                                }
-                            },
+                            .then(
+                                if (!isSelected || style.isVideo) {
+                                    Modifier.clickable(
+                                        onClickLabel = if (!isSelected) "Select ${style.label} style" else "Replay preview",
+                                    ) {
+                                        if (!isSelected) {
+                                            scope.launch { pagerState.animateScrollToPage(page) }
+                                        } else {
+                                            motionReplayToken++
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (style.isVideo) {
@@ -515,7 +624,10 @@ internal fun StoryShareSheet(
                                 customBackground = customBgBitmap,
                                 showLogo = showLogo,
                                 durationSec = videoDurationSec,
-                                active = isSelected,
+                                active = isSelected &&
+                                    busyAction == null &&
+                                    !pagerState.isScrollInProgress &&
+                                    sheetState.targetValue != SheetValue.Hidden,
                                 replayToken = motionReplayToken,
                             )
                         } else {
@@ -613,6 +725,7 @@ internal fun StoryShareSheet(
                                                 .border(1.dp, glass.glow.copy(alpha = 0.45f), Shapes.small)
                                         } else Modifier,
                                     )
+                                    .semantics { selected = picked }
                                     .clickable(enabled = busyAction == null) {
                                         selection = LyricSelection.toggle(selection, index, request.lyricLines.size)
                                     }
@@ -764,7 +877,6 @@ internal fun StoryShareSheet(
             hostState = sheetSnackbars,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .padding(12.dp),
         ) { data ->
             Snackbar(
@@ -819,8 +931,14 @@ private fun StoryAppearanceControls(
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .clip(Shapes.small)
-                .clickable(enabled = enabled) { onShowLogoChange(!showLogo) },
+                .toggleable(
+                    value = showLogo,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onShowLogoChange,
+                ),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -838,7 +956,7 @@ private fun StoryAppearanceControls(
             }
             Switch(
                 checked = showLogo,
-                onCheckedChange = { if (enabled) onShowLogoChange(it) },
+                onCheckedChange = null,
                 enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = glass.ink,
@@ -873,103 +991,178 @@ private fun VinylMotionPreview(
     }
 
     var scene by remember { mutableStateOf<StoryMotionScene?>(null) }
+    // Triple-buffered ring so off-main-thread writes never collide with HWUI RenderThread uploads.
     val buffers = remember {
-        Array(2) {
+        Array(3) {
             Bitmap.createBitmap(
-                StoryCardRenderer.PREVIEW_WIDTH,
-                StoryCardRenderer.PREVIEW_HEIGHT,
+                MOTION_PREVIEW_WIDTH,
+                MOTION_PREVIEW_HEIGHT,
                 Bitmap.Config.ARGB_8888,
             )
         }
     }
-    val canvases = remember(buffers) { Array(2) { Canvas(buffers[it]) } }
+    val canvases = remember(buffers) { Array(3) { Canvas(buffers[it]) } }
+    val imageBitmaps = remember(buffers) { Array(3) { buffers[it].asImageBitmap() } }
     var displayedIndex by remember { mutableIntStateOf(-1) }
-    var timeMs by remember { mutableFloatStateOf(StoryMotionTimeline.INTRO_END_MS) }
+    var badgeTenths by remember { mutableIntStateOf((StoryMotionTimeline.INTRO_END_MS / 100f).toInt()) }
     var frameVersion by remember { mutableIntStateOf(0) }
 
-    fun renderFrame(targetScene: StoryMotionScene, targetMs: Float) {
-        val nextIdx = if (displayedIndex == 0) 1 else 0
-        targetScene.drawFrame(canvases[nextIdx], targetMs)
-        timeMs = targetMs
-        displayedIndex = nextIdx
-        frameVersion++
+    fun recycleOffMain(target: StoryMotionScene?) {
+        if (target == null) return
+        Dispatchers.Default.dispatch(EmptyCoroutineContext) {
+            target.recycle()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            displayedIndex = -1
+            val old = scene
+            scene = null
+            recycleOffMain(old)
+            // Leave preview buffers to NativeAllocationRegistry GC; recycling them synchronously
+            // on dispose can crash HWUI RenderThread if a closing transition still references them.
+        }
     }
 
     LaunchedEffect(request, coverLoaded, cover, background, customBackground, showLogo) {
-        val next = withContext(Dispatchers.Default) {
-            StoryMotionScene.create(
-                context = context,
-                request = request,
-                cover = cover,
-                background = background,
-                customBackground = customBackground,
-                showLogo = showLogo,
-                width = StoryCardRenderer.PREVIEW_WIDTH,
-                height = StoryCardRenderer.PREVIEW_HEIGHT,
-            )
+        if (!coverLoaded && !request.coverUrl.isNullOrBlank()) return@LaunchedEffect
+        var built: StoryMotionScene? = null
+        try {
+            withContext(Dispatchers.Default) {
+                built = StoryMotionScene.create(
+                    context = context,
+                    request = request,
+                    cover = cover,
+                    background = background,
+                    customBackground = customBackground,
+                    showLogo = showLogo,
+                    width = MOTION_PREVIEW_WIDTH,
+                    height = MOTION_PREVIEW_HEIGHT,
+                )
+            }
+        } catch (e: CancellationException) {
+            recycleOffMain(built)
+            throw e
+        } catch (_: Exception) {
+            recycleOffMain(built)
+            return@LaunchedEffect
+        } catch (_: OutOfMemoryError) {
+            recycleOffMain(built)
+            return@LaunchedEffect
         }
+        val next = built ?: return@LaunchedEffect
+        val previous = scene
         scene = next
+        recycleOffMain(previous)
     }
 
     LaunchedEffect(scene, active, durationSec, replayToken, reducedMotion) {
         val currentScene = scene ?: return@LaunchedEffect
         val totalDurationMs = StoryMotionTimeline.durationMs(durationSec).toFloat()
         if (!active || reducedMotion) {
-            renderFrame(currentScene, StoryMotionTimeline.INTRO_END_MS)
+            val nextIdx = (displayedIndex + 1) % buffers.size
+            withContext(Dispatchers.Default) {
+                currentScene.drawFrame(canvases[nextIdx], StoryMotionTimeline.INTRO_END_MS)
+            }
+            displayedIndex = nextIdx
+            badgeTenths = (StoryMotionTimeline.INTRO_END_MS / 100f).toInt()
+            frameVersion++
             return@LaunchedEffect
         }
 
         var startNanos = -1L
+        var lastDrawNanos = -1L
         while (true) {
-            withFrameNanos { frameNanos ->
+            val elapsedMs = withFrameNanos { frameNanos ->
                 if (startNanos < 0L) startNanos = frameNanos
-                val elapsedMs = ((frameNanos - startNanos) / 1_000_000.0).toFloat()
-                renderFrame(currentScene, elapsedMs % totalDurationMs)
+                if (lastDrawNanos >= 0L && frameNanos - lastDrawNanos < MOTION_PREVIEW_FRAME_NS) {
+                    -1f
+                } else {
+                    lastDrawNanos = frameNanos
+                    ((frameNanos - startNanos) / 1_000_000.0).toFloat() % totalDurationMs
+                }
             }
+            if (elapsedMs < 0f) continue
+            val nextIdx = (displayedIndex + 1) % buffers.size
+            withContext(Dispatchers.Default) {
+                currentScene.drawFrame(canvases[nextIdx], elapsedMs)
+            }
+            displayedIndex = nextIdx
+            val tenths = (elapsedMs / 100f).toInt()
+            if (tenths != badgeTenths) badgeTenths = tenths
+            frameVersion++
         }
     }
 
     if (displayedIndex >= 0 && scene != null) {
-        val bmp = buffers[displayedIndex]
         Box(Modifier.fillMaxSize()) {
-            val imageBitmap = remember(bmp, frameVersion) { bmp.asImageBitmap() }
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = "Vinyl motion story preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Row(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.56f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ComposeCanvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { contentDescription = "Vinyl motion story preview" },
             ) {
-                Icon(
-                    Icons.Filled.Replay,
-                    contentDescription = "Tap preview to replay",
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(12.dp),
-                )
-                val badge = if (active && !reducedMotion) {
-                    String.format(Locale.US, "%.1fs / %ds", timeMs / 1000f, durationSec)
-                } else {
-                    "${durationSec}s"
+                val idx = displayedIndex
+                @Suppress("UNUSED_EXPRESSION")
+                frameVersion
+                if (idx in imageBitmaps.indices) {
+                    drawImage(
+                        image = imageBitmaps[idx],
+                        dstSize = IntSize(
+                            size.width.roundToInt().coerceAtLeast(1),
+                            size.height.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.Medium,
+                    )
                 }
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                )
             }
+            VinylPreviewTimeBadge(
+                active = active && !reducedMotion,
+                tenths = badgeTenths,
+                durationSec = durationSec,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp),
+            )
         }
     } else {
         CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp, color = glass.glow)
+    }
+}
+
+@Composable
+private fun VinylPreviewTimeBadge(
+    active: Boolean,
+    tenths: Int,
+    durationSec: Int,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .clearAndSetSemantics {}
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.56f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            Icons.Filled.Replay,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.size(12.dp),
+        )
+        val badge = if (active) {
+            "${tenths / 10}.${tenths % 10}s / ${durationSec}s"
+        } else {
+            "${durationSec}s"
+        }
+        Text(
+            text = badge,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+        )
     }
 }
 
@@ -1058,7 +1251,7 @@ private fun ShareVectorAction(
         enabled = enabled,
         onClick = onClick,
     ) {
-        Icon(icon, contentDescription = label, tint = glass.ink, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = null, tint = glass.ink, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -1093,7 +1286,7 @@ private fun ShareDrawableAction(
     ) {
         Icon(
             painter = painterResource(iconRes),
-            contentDescription = label,
+            contentDescription = null,
             tint = glass.ink,
             modifier = Modifier.size(22.dp),
         )

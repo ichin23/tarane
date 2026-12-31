@@ -204,7 +204,7 @@ internal fun LyricsContent(
     togglePlay: () -> Unit = {},
     /** Translation and romanization under the lines; null leaves them out. */
     addOns: LyricsAddOns? = null,
-    /** Makes a story card from a line (its index in [storyLines]); null shares the line's words instead. */
+    /** Opens story sharing for a long-pressed line (raw lyric index); null shares the line's words instead. */
     card: ((Int) -> Unit)? = null,
     /** Opens the image share sheet with the given lyric line index preselected. */
     onShareStory: ((Int) -> Unit)? = null,

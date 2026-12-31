@@ -5,21 +5,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StoryMotionTimelineTest {
-    @Test fun keyframePositionsAndRotationsMatchFigmaTimeline() {
+    @Test fun keyframePositionsAndScrimMatchFigmaTimeline() {
         val t0 = StoryMotionTimeline.evaluate(0f)
-        assertEquals(-876.267f, t0.groupTranslateX, 1e-3f)
-        assertEquals(-618.267f, t0.groupTranslateY, 1e-3f)
-        assertEquals(3.0f, t0.groupRotationDeg, 0.01f)
+        assertEquals(0.95f, t0.scrimOpacity, 1e-4f)
+        assertEquals(0.424f, t0.groupTranslateX, 1e-3f)
+        assertEquals(1657.424f, t0.groupTranslateY, 1e-3f)
         assertEquals(0f, t0.vinylTranslateX, 1e-3f)
         assertEquals(StoryMotionTimeline.VINYL_START_ROT_DEG, t0.vinylRotationDeg, 1e-3f)
 
-        val tMidRot = StoryMotionTimeline.evaluate(StoryMotionTimeline.T_ROTATE_MID_MS)
-        assertEquals(30.0f, tMidRot.groupRotationDeg, 0.05f)
+        // Backdrop scrim holds 0.95 until 1.578%, then eases down to 0.45 by 3.08%.
+        val tScrimStart = StoryMotionTimeline.evaluate(StoryMotionTimeline.T_SCRIM_START_MS)
+        assertEquals(0.95f, tScrimStart.scrimOpacity, 1e-4f)
+        val tScrimMid = StoryMotionTimeline.evaluate(
+            (StoryMotionTimeline.T_SCRIM_START_MS + StoryMotionTimeline.T_SCRIM_END_MS) * 0.5f,
+        )
+        assertEquals(0.70f, tScrimMid.scrimOpacity, 0.01f)
+        val tScrimEnd = StoryMotionTimeline.evaluate(StoryMotionTimeline.T_SCRIM_END_MS)
+        assertEquals(0.45f, tScrimEnd.scrimOpacity, 1e-4f)
 
         val tLand = StoryMotionTimeline.evaluate(StoryMotionTimeline.T_COVER_LAND_MS)
+        assertEquals(0.45f, tLand.scrimOpacity, 1e-4f)
         assertEquals(0f, tLand.groupTranslateX, 1e-3f)
         assertEquals(0f, tLand.groupTranslateY, 1e-3f)
-        assertEquals(360.0f, tLand.groupRotationDeg, 0.05f)
         assertEquals(0f, tLand.vinylTranslateX, 1e-3f)
 
         // Cover holds centered until vinyl slide begins at 1210.5ms.
@@ -42,10 +49,10 @@ class StoryMotionTimelineTest {
         val at10000 = StoryMotionTimeline.evaluate(9999.218f)
         val at20000 = StoryMotionTimeline.evaluate(20_000f)
 
-        // Cover position, cover rotation, and vinyl offset hold static after intro.
+        // Scrim opacity, cover position, and vinyl offset hold static after intro.
+        assertEquals(at3300.scrimOpacity, at10000.scrimOpacity, 1e-4f)
         assertEquals(at3300.groupTranslateX, at10000.groupTranslateX, 1e-4f)
         assertEquals(at3300.groupTranslateY, at10000.groupTranslateY, 1e-4f)
-        assertEquals(at3300.groupRotationDeg, at10000.groupRotationDeg, 1e-4f)
         assertEquals(at3300.vinylTranslateX, at10000.vinylTranslateX, 1e-4f)
         assertEquals(at3300.groupTranslateX, at20000.groupTranslateX, 1e-4f)
         assertEquals(at3300.vinylTranslateX, at20000.vinylTranslateX, 1e-4f)

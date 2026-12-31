@@ -13,6 +13,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
@@ -261,6 +263,18 @@ internal object StoryCardRenderer {
         Bitmap.createBitmap(pixels, n, n, Bitmap.Config.ARGB_8888)
     }
 
+    private fun Drawable.toSoftwareBitmap(width: Int, height: Int): Bitmap {
+        val existing = (this as? BitmapDrawable)?.bitmap
+        if (existing != null && !existing.isRecycled && existing.config != Bitmap.Config.HARDWARE) {
+            return existing
+        }
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        setBounds(0, 0, width, height)
+        draw(canvas)
+        return bitmap
+    }
+
     suspend fun loadCover(context: Context, coverUrl: String?): Bitmap? {
         if (coverUrl.isNullOrBlank()) return null
         val request = ImageRequest.Builder(context)
@@ -273,14 +287,12 @@ internal object StoryCardRenderer {
             val result = context.imageLoader.execute(request) as? SuccessResult ?: return null
             val drawable = result.drawable
             val side = max(drawable.intrinsicWidth, drawable.intrinsicHeight).coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, side, side)
-            drawable.draw(canvas)
-            bitmap
+            drawable.toSoftwareBitmap(side, side)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
     }
@@ -297,14 +309,12 @@ internal object StoryCardRenderer {
             val drawable = result.drawable
             val w = drawable.intrinsicWidth.coerceAtLeast(1)
             val h = drawable.intrinsicHeight.coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, w, h)
-            drawable.draw(canvas)
-            bitmap
+            drawable.toSoftwareBitmap(w, h)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
     }
@@ -322,24 +332,31 @@ internal object StoryCardRenderer {
         width: Int = WIDTH,
         height: Int = HEIGHT,
     ): Bitmap = withContext(Dispatchers.Default) {
+        val safeCover = cover?.takeUnless { it.isRecycled }
+        val safeCustomBg = customBackground?.takeUnless { it.isRecycled }
         if (backdrop.isVideo) {
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val scene = StoryMotionScene.create(
                 context = context,
                 request = request,
-                cover = cover,
+                cover = safeCover,
                 background = background,
-                customBackground = customBackground,
+                customBackground = safeCustomBg,
                 showLogo = showLogo,
                 width = width,
                 height = height,
             )
-            try {
-                scene.drawFrame(Canvas(bitmap), StoryMotionTimeline.INTRO_END_MS)
+            var bitmap: Bitmap? = null
+            return@withContext try {
+                val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                bitmap = out
+                scene.drawFrame(Canvas(out), StoryMotionTimeline.INTRO_END_MS)
+                out
+            } catch (t: Throwable) {
+                bitmap?.recycle()
+                throw t
             } finally {
                 scene.recycle()
             }
-            return@withContext bitmap
         }
         val s = width / 1080f
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -349,25 +366,25 @@ internal object StoryCardRenderer {
         val semiBold = loadFont(context, R.font.inter_semibold, Typeface.DEFAULT_BOLD)
         val medium = loadFont(context, R.font.inter_medium, Typeface.DEFAULT)
 
-        val coverAccent = cover?.let(ArtAccent::of)
+        val coverAccent = safeCover?.let(ArtAccent::of)
         val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
-        val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
+        val meshInts = safeCover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
         val minimalPalette = minimalPaletteFor(background, coverAccent)
 
-        drawBackdrop(canvas, width.toFloat(), height.toFloat(), background, cover, customBackground, vividAccent, meshInts, minimalPalette)
+        drawBackdrop(canvas, width.toFloat(), height.toFloat(), background, safeCover, safeCustomBg, vividAccent, meshInts, minimalPalette)
 
         val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
         if (backdrop.isMinimal) {
             if (useLyrics) {
                 drawMinimalLyrics(
-                    context, canvas, request, cover, minimalPalette,
+                    context, canvas, request, safeCover, minimalPalette,
                     selectedLyrics, extraBold, semiBold, medium,
                     width, height.toFloat(), s, showLogo,
                 )
             } else {
                 drawMinimalSong(
-                    context, canvas, request, cover, minimalPalette,
+                    context, canvas, request, safeCover, minimalPalette,
                     extraBold, semiBold, medium,
                     width.toFloat(), height.toFloat(), s, showLogo,
                 )
@@ -382,13 +399,13 @@ internal object StoryCardRenderer {
 
         if (useLyrics) {
             drawLyricsCard(
-                context, canvas, request, cover, vividAccent,
+                context, canvas, request, safeCover, vividAccent,
                 selectedLyrics, extraBold, semiBold, medium,
                 cardLeft, cardW, cardPad, contentW, height.toFloat(), width, s, showLogo,
             )
         } else {
             drawSongCard(
-                context, canvas, request, cover, vividAccent,
+                context, canvas, request, safeCover, vividAccent,
                 extraBold, semiBold, medium,
                 cardLeft, cardW, cardPad, contentW, height.toFloat(), s, showLogo,
             )
@@ -411,26 +428,28 @@ internal object StoryCardRenderer {
         customBackground: Bitmap? = null,
         showLogo: Boolean = false,
     ): InstagramStoryAssets = withContext(Dispatchers.Default) {
+        val safeCover = cover?.takeUnless { it.isRecycled }
+        val safeCustomBg = customBackground?.takeUnless { it.isRecycled }
         val extraBold = loadFont(context, R.font.inter_extrabold, Typeface.DEFAULT_BOLD)
         val semiBold = loadFont(context, R.font.inter_semibold, Typeface.DEFAULT_BOLD)
         val medium = loadFont(context, R.font.inter_medium, Typeface.DEFAULT)
 
-        val coverAccent = cover?.let(ArtAccent::of)
+        val coverAccent = safeCover?.let(ArtAccent::of)
         val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
-        val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
+        val meshInts = safeCover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
         val minimalPalette = minimalPaletteFor(background, coverAccent)
 
         val useLyrics = mode == StoryMode.LYRICS && selectedLyrics.isNotEmpty()
         if (backdrop.isMinimal && background == StoryBackground.GRADIENT) {
             val sticker = if (useLyrics) {
                 renderMinimalLyricsSticker(
-                    context, request, cover, minimalPalette,
+                    context, request, safeCover, minimalPalette,
                     selectedLyrics, extraBold, semiBold, medium, showLogo,
                 )
             } else {
                 renderMinimalSongSticker(
-                    context, request, cover, minimalPalette,
+                    context, request, safeCover, minimalPalette,
                     extraBold, semiBold, medium, showLogo,
                 )
             }
@@ -443,33 +462,37 @@ internal object StoryCardRenderer {
         }
 
         val backgroundBmp = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
-        drawBackdrop(
-            Canvas(backgroundBmp), WIDTH.toFloat(), HEIGHT.toFloat(),
-            background, cover, customBackground, vividAccent, meshInts, minimalPalette,
-        )
-
-        val sticker = if (backdrop.isMinimal) {
-            if (useLyrics) {
-                renderMinimalLyricsSticker(
-                    context, request, cover, minimalPalette,
+        val sticker = try {
+            drawBackdrop(
+                Canvas(backgroundBmp), WIDTH.toFloat(), HEIGHT.toFloat(),
+                background, safeCover, safeCustomBg, vividAccent, meshInts, minimalPalette,
+            )
+            if (backdrop.isMinimal) {
+                if (useLyrics) {
+                    renderMinimalLyricsSticker(
+                        context, request, safeCover, minimalPalette,
+                        selectedLyrics, extraBold, semiBold, medium, showLogo,
+                    )
+                } else {
+                    renderMinimalSongSticker(
+                        context, request, safeCover, minimalPalette,
+                        extraBold, semiBold, medium, showLogo,
+                    )
+                }
+            } else if (useLyrics) {
+                renderLyricsCardSticker(
+                    context, request, safeCover, vividAccent,
                     selectedLyrics, extraBold, semiBold, medium, showLogo,
                 )
             } else {
-                renderMinimalSongSticker(
-                    context, request, cover, minimalPalette,
+                renderSongCardSticker(
+                    context, request, safeCover, vividAccent,
                     extraBold, semiBold, medium, showLogo,
                 )
             }
-        } else if (useLyrics) {
-            renderLyricsCardSticker(
-                context, request, cover, vividAccent,
-                selectedLyrics, extraBold, semiBold, medium, showLogo,
-            )
-        } else {
-            renderSongCardSticker(
-                context, request, cover, vividAccent,
-                extraBold, semiBold, medium, showLogo,
-            )
+        } catch (t: Throwable) {
+            backgroundBmp.recycle()
+            throw t
         }
         InstagramStoryAssets(sticker = sticker, background = backgroundBmp)
     }
@@ -481,13 +504,16 @@ internal object StoryCardRenderer {
         background: StoryBackground,
         cover: Bitmap?,
         customBackground: Bitmap? = null,
+        coverAlpha: Int = StoryMotionTimeline.BACKDROP_COVER_ALPHA,
     ) {
-        val coverAccent = cover?.let(ArtAccent::of)
+        val safeCover = cover?.takeUnless { it.isRecycled }
+        val safeCustomBg = customBackground?.takeUnless { it.isRecycled }
+        val coverAccent = safeCover?.let(ArtAccent::of)
         val accentInt = coverAccent ?: ArtAccent.DEFAULT
         val vividAccent = vivid(androidx.compose.ui.graphics.Color(accentInt)).toArgb()
-        val meshInts = cover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
+        val meshInts = safeCover?.let(ArtAccent::mesh) ?: IntArray(4) { vividAccent }
         val minimalPalette = minimalPaletteFor(background, coverAccent)
-        drawBackdrop(canvas, width, height, background, cover, customBackground, vividAccent, meshInts, minimalPalette)
+        drawBackdrop(canvas, width, height, background, safeCover, safeCustomBg, vividAccent, meshInts, minimalPalette, coverAlpha)
     }
 
     private fun minimalPaletteFor(background: StoryBackground, coverAccent: Int?): MinimalPalette {
@@ -736,6 +762,7 @@ internal object StoryCardRenderer {
         vividAccent: Int,
         meshInts: IntArray,
         minimalPalette: MinimalPalette,
+        coverAlpha: Int = StoryMotionTimeline.BACKDROP_COVER_ALPHA,
     ) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         when (background) {
@@ -752,7 +779,7 @@ internal object StoryCardRenderer {
             StoryBackground.COVER -> {
                 canvas.drawColor(StoryMotionTimeline.BACKDROP_BASE_COLOR)
                 if (cover != null && cover.width > 0 && cover.height > 0) {
-                    drawCenterCroppedBitmap(canvas, cover, w, h, alpha = StoryMotionTimeline.BACKDROP_COVER_ALPHA)
+                    drawCenterCroppedBitmap(canvas, cover, w, h, alpha = coverAlpha)
                 }
                 return
             }

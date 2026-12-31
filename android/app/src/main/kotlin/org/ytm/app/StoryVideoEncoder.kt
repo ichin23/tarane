@@ -24,6 +24,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Encodes [StoryMotionScene] into a standards-compliant H.264/AVC MP4 video using hardware
@@ -57,9 +58,10 @@ internal object StoryVideoEncoder {
         val dir = StoryShare.prepareStoriesCacheDir(context)
         val outputFile = File(dir, "tarane-story-${StoryShare.uniqueCacheToken()}.mp4")
 
-        var lastError: Exception? = null
+        var lastError: Throwable? = null
+        val coroutineContext = currentCoroutineContext()
         for (profile in PROFILES) {
-            currentCoroutineContext().ensureActive()
+            coroutineContext.ensureActive()
             try {
                 encodeWithProfile(
                     context = context,
@@ -74,6 +76,7 @@ internal object StoryVideoEncoder {
                     bitrate = profile.bitrate,
                     durationMs = durationMs,
                     fps = fps,
+                    coroutineContext = coroutineContext,
                     onProgress = onProgress,
                 )
                 return@withContext outputFile
@@ -83,12 +86,16 @@ internal object StoryVideoEncoder {
             } catch (e: Exception) {
                 outputFile.delete()
                 lastError = e
+            } catch (e: OutOfMemoryError) {
+                outputFile.delete()
+                lastError = e
             }
         }
         throw lastError ?: IllegalStateException("Could not encode story video")
     }
 
-    private suspend fun encodeWithProfile(
+    // Non-suspending by design so the thread-bound EGLContext stays on one thread from init to release.
+    private fun encodeWithProfile(
         context: Context,
         request: StoryRequest,
         cover: Bitmap?,
@@ -101,22 +108,12 @@ internal object StoryVideoEncoder {
         bitrate: Int,
         durationMs: Long,
         fps: Int,
+        coroutineContext: CoroutineContext,
         onProgress: (Float) -> Unit,
     ) {
         val totalFrames = StoryMotionTimeline.totalFrames(durationMs, fps)
-        val scene = StoryMotionScene.create(
-            context = context,
-            request = request,
-            cover = cover,
-            background = background,
-            customBackground = customBackground,
-            showLogo = showLogo,
-            width = width,
-            height = height,
-        )
-        val frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val frameCanvas = Canvas(frameBitmap)
-
+        var scene: StoryMotionScene? = null
+        var frameBitmap: Bitmap? = null
         var encoder: MediaCodec? = null
         var encoderStarted = false
         var inputSurface: Surface? = null
@@ -125,7 +122,6 @@ internal object StoryVideoEncoder {
         var muxerStarted = false
         var videoTrack = -1
         val bufferInfo = MediaCodec.BufferInfo()
-        val coroutineContext = currentCoroutineContext()
 
         fun drain(endOfStream: Boolean) {
             val codec = encoder ?: return
@@ -170,6 +166,21 @@ internal object StoryVideoEncoder {
         }
 
         try {
+            val builtScene = StoryMotionScene.create(
+                context = context,
+                request = request,
+                cover = cover,
+                background = background,
+                customBackground = customBackground,
+                showLogo = showLogo,
+                width = width,
+                height = height,
+            )
+            scene = builtScene
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            frameBitmap = bitmap
+            val frameCanvas = Canvas(bitmap)
+
             val format = MediaFormat.createVideoFormat(MIME_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -188,11 +199,11 @@ internal object StoryVideoEncoder {
 
             onProgress(0f)
             for (frameIndex in 0 until totalFrames) {
-                currentCoroutineContext().ensureActive()
+                coroutineContext.ensureActive()
                 val timeMs = (frameIndex * 1000.0 / fps).toFloat()
-                scene.drawFrame(frameCanvas, timeMs)
+                builtScene.drawFrame(frameCanvas, timeMs)
                 val ptsNs = (frameIndex.toLong() * 1_000_000_000L) / fps
-                egl.drawBitmap(frameBitmap, ptsNs)
+                egl.drawBitmap(bitmap, ptsNs)
                 drain(endOfStream = false)
                 if (frameIndex % 3 == 0 || frameIndex == totalFrames - 1) {
                     onProgress((frameIndex + 1).toFloat() / totalFrames.toFloat())
@@ -213,8 +224,8 @@ internal object StoryVideoEncoder {
                 runCatching { muxer?.stop() }
             }
             runCatching { muxer?.release() }
-            frameBitmap.recycle()
-            scene.recycle()
+            frameBitmap?.recycle()
+            scene?.recycle()
         }
     }
 }

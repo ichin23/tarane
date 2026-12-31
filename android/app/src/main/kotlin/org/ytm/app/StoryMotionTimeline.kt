@@ -30,13 +30,17 @@ internal object StoryMotionTimeline {
     const val ARTIST_COLOR = 0xFFC7C7C7.toInt()
     const val BACKDROP_BASE_COLOR = 0xFF1E1E1E.toInt()
     const val BACKDROP_COVER_ALPHA = 128
+    const val SCRIM_COLOR = 0xFF2A2A2A.toInt()
+    const val SCRIM_START_OPACITY = 0.95f
+    const val SCRIM_END_OPACITY = 0.45f
 
     fun artistTop(titleBottomPx: Float, scale: Float): Float =
         titleBottomPx + TITLE_TO_ARTIST_GAP_PX * scale
 
     // Keyframe timestamps derived from Figma's 9999.218ms timeline.
     private const val FIGMA_DURATION_MS = 9999.218f
-    const val T_ROTATE_MID_MS = FIGMA_DURATION_MS * 0.03407f   // 340.67ms
+    const val T_SCRIM_START_MS = FIGMA_DURATION_MS * 0.01578f  // 157.79ms
+    const val T_SCRIM_END_MS = FIGMA_DURATION_MS * 0.0308f     // 307.98ms
     const val T_COVER_LAND_MS = FIGMA_DURATION_MS * 0.08479f   // 847.83ms
     const val T_SLIDE_START_MS = FIGMA_DURATION_MS * 0.12106f  // 1210.51ms
     const val T_SLIDE_END_MS = FIGMA_DURATION_MS * 0.17205f    // 1720.37ms
@@ -48,12 +52,9 @@ internal object StoryMotionTimeline {
     const val INTRO_END_MS = ARTIST_START_MS + ARTIST_DURATION_MS // 3231.002ms
 
     private const val RAD_TO_DEG = (180.0 / Math.PI).toFloat()
-    const val GROUP_ROT_START_DEG = 0.05236f * RAD_TO_DEG       // 3.0°
-    const val GROUP_ROT_MID_DEG = 0.523599f * RAD_TO_DEG        // 30.0°
-    const val GROUP_ROT_END_DEG = 6.283185f * RAD_TO_DEG        // 360.0°
 
-    const val GROUP_START_TX = -876.267f
-    const val GROUP_START_TY = -618.267f
+    const val GROUP_START_TX = 0.424f
+    const val GROUP_START_TY = 1657.424f
     const val GROUP_FINAL_TX = -143.576f
     const val GROUP_FINAL_TY = 21.425f
 
@@ -81,16 +82,13 @@ internal object StoryMotionTimeline {
     fun evaluate(timeMs: Float): StoryMotionState {
         val t = timeMs.coerceAtLeast(0f)
 
-        val groupRot = when {
-            t <= T_ROTATE_MID_MS -> {
-                val p = easeSymmetric(t / T_ROTATE_MID_MS)
-                lerp(GROUP_ROT_START_DEG, GROUP_ROT_MID_DEG, p)
+        val scrimOpacity = when {
+            t <= T_SCRIM_START_MS -> SCRIM_START_OPACITY
+            t <= T_SCRIM_END_MS -> {
+                val p = easeSymmetric((t - T_SCRIM_START_MS) / (T_SCRIM_END_MS - T_SCRIM_START_MS))
+                lerp(SCRIM_START_OPACITY, SCRIM_END_OPACITY, p)
             }
-            t <= T_COVER_LAND_MS -> {
-                val p = easeSymmetric((t - T_ROTATE_MID_MS) / (T_COVER_LAND_MS - T_ROTATE_MID_MS))
-                lerp(GROUP_ROT_MID_DEG, GROUP_ROT_END_DEG, p)
-            }
-            else -> GROUP_ROT_END_DEG
+            else -> SCRIM_END_OPACITY
         }
 
         val groupTx: Float
@@ -132,9 +130,9 @@ internal object StoryMotionTimeline {
         }
 
         return StoryMotionState(
+            scrimOpacity = scrimOpacity,
             groupTranslateX = groupTx,
             groupTranslateY = groupTy,
-            groupRotationDeg = groupRot,
             vinylTranslateX = vinylTx,
             vinylRotationDeg = vinylRot,
         )
@@ -169,7 +167,7 @@ internal object StoryMotionTimeline {
         )
     }
 
-    /** Figma `cubic-bezier(0.5, 0, 0.5, 1)` used on cover spin and cover/vinyl slide. */
+    /** Figma `cubic-bezier(0.5, 0, 0.5, 1)` used on scrim reveal and cover/vinyl slide. */
     fun easeSymmetric(t: Float): Float = cubicBezier(0.5f, 0f, 0.5f, 1f, t)
 
     /** Figma `cubic-bezier(0, 0, 0.301, 0.99)` used on cover fly-in translation. */
@@ -225,9 +223,9 @@ internal object StoryMotionTimeline {
 }
 
 internal data class StoryMotionState(
+    val scrimOpacity: Float,
     val groupTranslateX: Float,
     val groupTranslateY: Float,
-    val groupRotationDeg: Float,
     val vinylTranslateX: Float,
     val vinylRotationDeg: Float,
 )

@@ -571,7 +571,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                     ActionSheetRow(Icons.Filled.Snooze, "Snooze…", { options = false; snoozing = true })
                     ActionSheetRow(Icons.Filled.Lyrics, "Full-screen lyrics", { options = false; fullLyrics = true })
                     if (cardLyrics != null) {
-                        ActionSheetRow(Icons.Filled.Movie, "Lyric card", {
+                        ActionSheetRow(Icons.Filled.Movie, "Lyric video", {
                             options = false
                             val timed = cardLyrics.lines.sortedBy { it.startMs }
                             cardLine = timed.indexOfLast { it.startMs.toLong() <= position }.coerceAtLeast(0)
@@ -726,7 +726,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         playing = state.playing,
                         togglePlay = model::toggle,
                         addOns = lyricAddOns,
-                        card = { cardLine = it },
+                        card = { lineIndex -> model.shareCurrentStory(initialRawLyricIndex = lineIndex) },
                         onShareStory = { lineIndex -> model.shareCurrentStory(initialRawLyricIndex = lineIndex) },
                     ) {
                         position = it
@@ -864,7 +864,7 @@ internal fun PlayerScreen(model: PlayerModel, sheet: PlayerSheet, layer: CoverLa
                         playing = state.playing,
                         togglePlay = model::toggle,
                         addOns = lyricAddOns,
-                        card = { cardLine = it },
+                        card = { lineIndex -> model.shareCurrentStory(initialRawLyricIndex = lineIndex) },
                         onShareStory = { lineIndex -> model.shareCurrentStory(initialRawLyricIndex = lineIndex) },
                     ) {
                         position = it
